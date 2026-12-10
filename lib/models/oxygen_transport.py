@@ -84,6 +84,8 @@ class OxygenTransport:
         # ? compute tissue oxygen
         o2tis_ss = o2cap_ss - perfusion_ss / self._psap()
 
+        assert o2tis_ss > 0, 'Negative tissue oxygen concentration in steady state solve.'
+
         # ? update solution attributes
         self.o2cap = o2cap_ss
         self.o2tis = o2tis_ss

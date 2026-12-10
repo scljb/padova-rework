@@ -1,5 +1,12 @@
 SOLVER_REGISTRY = {
 
+    'TestSolver': {
+        'class':  [ 
+            'lib.solvers.test_solver',  
+            'TestSolver' 
+        ],
+    },
+
     'ArterialNetwork': {
         'class':  [ 
             'lib.solvers.arterial_network',  
@@ -139,6 +146,17 @@ SOLVER_REGISTRY = {
             'VariableWindkessel',
             'VectorisedToneRegulation'
         ]
+    },
+
+    'ArterialWindkesselTone': {
+        'class':  [ 
+            'lib.solvers.arterial_windkessel_tone',  
+            'ArterialWindkesselTone' 
+        ],
+        'solvers': [
+            'ArterialNetwork',
+            'WindkesselTone'
+        ],
     },
 
     'PADOVA': {

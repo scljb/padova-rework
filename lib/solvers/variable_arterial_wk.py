@@ -28,10 +28,11 @@ class VariableArterialWK(ArterialNetwork):
 
         # # INITIALISE WINDKESSEL MODEL(S)
         wk_io = self.io.model_io['VariableWindkessel']
+        self.wk_models = {}
         
         # instance windkessel class for each terminal
-        self.wk_models = list(range(len(self.local_terminals)))
         for ii in self.local_terminals:
+            artery = self.arteries[ii]
 
             # ? check terminal outflow model is a windkessel
             if self.arteries[ii].outflow_model != 'wk':
@@ -43,22 +44,55 @@ class VariableArterialWK(ArterialNetwork):
                 raise ValueError('time steps do not match')
 
             # ? get the inputs for this model
-            fluid = self.extract_values(wk_io.fluid,   0)
-            frctl = self.extract_values(wk_io.fractal, 0)
+            fluid = self.extract_all_keys(wk_io.fluid)
+            frctl = self.extract_all_keys(wk_io.fractal)
 
             # ? get properties of the terminal feed artery
-            artery = self.arteries[ii]
-            r0     = artery.vessel['rmin']
-            c0     = artery.c0o
-            Rn     = artery.rho * c0 / artery.A0o
+            r0 = artery.vessel['rmin']
+            c0 = artery.c0o
+            Rn = artery.rho * c0 / artery.A0o
 
             # ? instance class
             self.wk_models[ii] = VariableWindkessel(
                 self.dt, 
-                0, r0, Rn, c0,
+                r0, Rn, c0,
                 fluid, frctl,
                 wkid=ii
             )
+
+
+    def initialise_solver(self, called=False):
+
+        if self.rank == 0:
+            self.rc.plot(t_start=0, t_end=self.tend, show_mean=True)
+            self.rc.plot(t_start=0, t_end=self.rc.delta[0], show_mean=True)
+        
+        # exit()
+
+        # # Compute root artery flow
+        Qroot = self.rc.compute_mean_value(t_start=0, t_end=self.rc.delta[0])
+        
+        # # Compute resistance and pressure out for each windkessel
+        R_term, P_term = {}, {}
+        for ii, wk in self.wk_models.items():
+            R_term[ii] = wk.total_resistance()
+            P_term[ii] = wk.pout
+
+        # # Compute flow, pressure in-to, and pressure out-of each artery
+        Q, P_in, P_out  = self.mean_state_solve(Qroot, R_term, P_term)
+    
+        # # Solve steady state in each windkessels
+        for ii, wk in self.wk_models.items():
+            wk.update_root_pressure(P_out[ii])
+            wk.steady_state_solve()
+        
+        # # Apply initial area and velocity from flow
+        super().initialise_solver(Q, P_out, called=True)
+
+        # # Write initial solution as t=0
+        if not called:
+            self.m_attrs = self.get_model_dict(a=self)
+            self.io.write_solutions(-1, 0, **self.m_attrs)
 
 
     def time_evolution(self, pbar):
@@ -67,8 +101,15 @@ class VariableArterialWK(ArterialNetwork):
 
             pbar.set_postfix(t=self._postfix())
 
-            # # SOLVE COUPLED SYSTEM
+            # # UPDATE ROOT CONDITION
+            self.update_root_condition(step)
+
+            # # SOLVE ARTERIAL NETWORK
             self.step(step, write=True)
+
+            # # UPDATE JUNCTION & TERMINAL CONDITIONS
+            self.update_junction_condition()
+            self.update_terminal_condition(step)
         
 
     def update_terminal_condition(self, step):

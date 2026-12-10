@@ -9,10 +9,9 @@ date: 25/09/26
 from mpi4py.MPI import UNDEFINED
 
 # * INTERNAL LIBRARIES
-from lib.solvers.base_solver         import BaseSolver
-from lib.solvers.arterial_network_wk import ArterialNetworkWK
-from lib.solvers.microvascular_tone  import MicrovascularTone
-from lib.solvers.skeletal_muscle     import SkeletalMuscle
+from lib.solvers.base_solver                import BaseSolver
+from lib.solvers.arterial_windkessel_tone   import ArterialWindkesselTone
+from lib.solvers.skeletal_muscle            import SkeletalMuscle
 
 
 #%% CLASS
@@ -43,33 +42,16 @@ class PADOVA(BaseSolver):
 
     def create_system(self):
 
-        # # CREATE ARTERIAL NETWORK & WINDKESSEL(S)
+        # # CREATE ARTERIAL NETWORK & REGULATING WINDKESSEL(S)
         # todo run on all ranks, use global comm
 
-        self.macro = ArterialNetworkWK(
+        self.macro = ArterialWindkesselTone(
             comm=self.comm,
             io=self.io,
             tend=self.tend
         )
 
-        # # CREATE TONE-REGULATING NETWORK(S)
-        # todo multiple, run of all ranks, use global comm
-
-        self.micro = list(range(len(self.terminals)))
-        for idx in self.terminals:
-
-            # ! add stuff to make this work here, please
-            # give some indication of which io it uses
-
-            self.micro[idx] = MicrovascularTone(
-                comm=self.comm,
-                io=self.io,
-                tend=self.tend
-            )
-
         # # CREATE MUSCLE MODEL
-        # todo run on lead rank only, use split comm on lead
-
         self.muscle = SkeletalMuscle(
             comm=self.mcomm,
             io=self.io,

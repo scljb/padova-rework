@@ -8,9 +8,9 @@ Class housing methods for input and output processing.
 #%% PACKAGES
 
 #* EXTERNAL PACKAGES
-from fenics        import project
-from numpy         import column_stack, savetxt 
-from pandas        import read_excel
+from fenics import project
+from numpy  import column_stack, savetxt 
+from pandas import read_excel
 
 #* INTERNAL PACKAGES
 from lib.io.base_io import BaseIO

@@ -1,8 +1,6 @@
 """
 auth: L. J. Barratt
 date: 28/09/26
-
-
 """
 
 #%% PACKAGES
@@ -35,7 +33,7 @@ class WindkesselMuscle(BaseSolver):
         super().configure_mpi(comm)
 
         if ( comm is not None ) and ( comm.Get_size() != 1 ):
-            raise TypeError('SkeletalMuscle does not support MPI.')
+            raise TypeError('WindkesselMuscle does not support MPI.')
 
     
     def create_system(self):
@@ -102,7 +100,11 @@ class WindkesselMuscle(BaseSolver):
 
 
             self.wkt.t += self.wkt.dt
-            
+
+        # ! NEEDS TO BE UPDATED
+        # ! NO MUSCLE FLOW UPDATE
+        muscle_flow = self.wkt.qout * M3_PER_S_TO_L_PER_MIN
+        self.mus.O2.update_flow(muscle_flow)
 
         # ? oxygen + metabolism model
         if not step % self.step_mus:

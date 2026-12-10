@@ -1,14 +1,12 @@
 """
 auth: L. J. Barratt
 date: 28/09/26
-
-
 """
 
 #%% PACKAGES
 
 # * EXTERNAL LIBRARIES
-from numpy import max, abs, round
+from numpy import max as npmax, abs, round
 from math  import isclose
 from sys   import exit
 
@@ -17,7 +15,8 @@ from lib.solvers.base_solver               import BaseSolver
 from lib.models.variable_windkessel        import VariableWindkessel
 from lib.models.vectorised_tone_regulation import VectorisedToneRegulation
 
-from lib.etc.time_function import TimeFunction
+from lib.etc.time_function  import TimeFunction
+from lib.etc.moving_average import MovingAverage
 
 # unit conversions
 PA_PER_M_TO_DYN_PER_CM = 1e3
@@ -27,7 +26,10 @@ PA_TO_DYN_PER_CM2      = 10
 
 class WindkesselTone(BaseSolver):
 
-    models = ['VariableWindkessel', 'VectorisedToneRegulation']
+    models = [
+        'VariableWindkessel', 
+        'VectorisedToneRegulation'
+    ]
 
     def configure_mpi(self, comm):
 
@@ -52,7 +54,7 @@ class WindkesselTone(BaseSolver):
 
         else:        
             # ! testing parameters
-            r0, c0, Rn, ii = 0.0001, 6.1429, 2.07e7, 0
+            r0, c0, Rn, ii = 0.01, 6.1429, 2.07e7, 0
             wkdt = wk_io.solution.get('dt', [tdt])[0]
 
         # if wkdt exists, it must be equal to / smaller than tdt
@@ -99,22 +101,31 @@ class WindkesselTone(BaseSolver):
             raise ValueError('tone dt must be an integer multiple of wk dt.')
         
         self.step_tone = int(round(ratio))
-        self._reset_accumulators()
+
+        # * Moving-averaged parameters
+        # self._reset_accumulators()
+
+        tk = 1.0                                # window length [s]
+        k  = int(max(1, round(tk / self.dt)))   # num of steps in window
+        m  = self.wk.Nfar - self.wk.Nmid        # num of gens to average
+        self._T_avg   = MovingAverage(k, (m,))
+        self._tau_avg = MovingAverage(k, (m,))
 
 
     def initialise_solver(
-        self,
-        maxiter=100,
-        lsiter=100,
-        tol=1e-6,
-        called=False,
-        pressure=None
+            self,
+            pin=None,
+            maxiter=100,
+            lsiter=100,
+            tol=1e-6,
+            called=False
     ):
+        
         '''
-        Find the steady-state lambda per generation satisfying the coupled Windkessel and vaso-tone system.
+        Find the steady-state lambda per generation satisfying the coupled Windkessel and vaso-tone system for a given root pressure.
         '''
 
-        self.update_windkessel_inflow(pressure)
+        print(f'{self.wk.RT:.3e}')
 
         for itr in range(maxiter):
 
@@ -127,18 +138,14 @@ class WindkesselTone(BaseSolver):
             #              -> lambda_target = G(lambda_old)
             # ---------------------------------------------------------
 
-            self.wk.apply_dilation(lambda_old)
-            self.wk.steady_state_solve()
-            self.update_tone_state()
-            self.tone.steady_state_solve()
-
-            lambda_target = self.tone.lmbda.copy()
-
+            lambda_target = self.steady_state_solve(lambda_old, pin)
+            
             # Fixed-point residual at current point
             F_old = lambda_target - lambda_old
-            norm_F_old = max(abs(F_old))
+            norm_F_old = npmax(abs(F_old))
 
             if norm_F_old < tol:
+                lambda_final = lambda_old
                 break
 
             # ---------------------------------------------------------
@@ -156,15 +163,13 @@ class WindkesselTone(BaseSolver):
                 lambda_trial = lambda_old + alpha * F_old
 
                 # Evaluate G(lambda_trial)
-                self.wk.apply_dilation(lambda_trial)
-                self.wk.steady_state_solve()
-                self.update_tone_state()
-                self.tone.steady_state_solve()
+                lambda_trial_target = self.steady_state_solve(
+                    lambda_trial, pin
+                )
 
-                lambda_trial_target = self.tone.lmbda.copy()
-
+                # Fixed-point residual
                 F_trial = lambda_trial_target - lambda_trial
-                norm_F_trial = max(abs(F_trial))
+                norm_F_trial = npmax(abs(F_trial))
 
                 if norm_F_trial < norm_F_old:
                     break
@@ -183,17 +188,23 @@ class WindkesselTone(BaseSolver):
 
             self.tone.lmbda = lambda_trial.copy()
 
-            # Optional convergence test after accepted step
+            # Check line search convergence against tolerance
             if norm_F_trial < tol:
+                lambda_final = lambda_trial
                 break
 
         else:
             raise RuntimeError(
                 f"no convergence in {maxiter} iterations: "
-                f"res={norm_F_trial:.3e}"
+                f"res={norm_F_old:.3e}"
             )
 
+
+        # finalise state
+        self.tone.lmbda = lambda_final.copy()
         self.tone.set_basal_state()
+
+        print(f'{self.wk.RT:.3e}')
 
         # ? write initial solution
         if not called:
@@ -201,37 +212,60 @@ class WindkesselTone(BaseSolver):
             self.io.write_solutions(-1, 0, **self.m_attrs)
 
 
-    def step(self, step, pressure=None):
+    def steady_state_solve(self, lmbda, pin=None):
+        '''
+        Evaluate G(lmbda): lambda -> lambda_target, for the given root pressure. 
+        '''
+
+        self.update_windkessel_inflow(pin)
+        self.wk.apply_dilation(lmbda)
+        self.wk.steady_state_solve()
+        self.update_tone_state()
+        self.tone.steady_state_solve()
+
+        return self.tone.lmbda.copy()
+
+
+    def step(self, step, pin=None):
 
         # # SOLVE WINDKESSEL SYSTEM (EVERY STEP)
-        self.update_windkessel_inflow(pressure)
+        self.update_windkessel_inflow(pin)
         self.wk.apply_dilation(self.tone.lmbda)
         self.wk.solve()
 
         # accumulate for time average
-        k  = self.wk.Nmid
+        k1  = self.wk.Nmid
+        k2  = self.wk.Nfar
         st = self.wk.generation_state()
-        self._T_sum   = self._T_sum   + st['tension'][k:]
-        self._tau_sum = self._tau_sum + st['tau'][k:]
-        self._nacc   += 1
+        # self._T_sum   = self._T_sum   + st['tension'][k1:k2]
+        # self._tau_sum = self._tau_sum + st['tau'][k1:k2]
+        # self._nacc   += 1
+        self._T_avg.push(st['tension'][k1:k2])
+        self._tau_avg.push(st['tau'][k1:k2])
 
         # # SOLVE DILATION & ACTIVATION (INCREMENTAL)
         # ! +1 so that this steps at the end of the wk time-window 
         # ! required for the time-averaging of the coupled parameters
         if not (step + 1) % self.step_tone:
-            self.update_tone_state(
-                self._T_sum / self._nacc,
-                self._tau_sum / self._nacc
-            )
+            # self.update_tone_state(
+            #     self._T_sum   / self._nacc,
+            #     self._tau_sum / self._nacc
+            # )
+            self.update_tone_state(self._T_avg.mean, self._tau_avg.mean)
             self.tone.solve()
-            self._reset_accumulators()
+            # self._reset_accumulators()
 
         # # UPDATE TIME
         self.t += self.dt
         
 
-    def update_windkessel_inflow(self, pressure=None):
+    def update_windkessel_inflow(self, pressure=None):        
         if pressure is None:
+            if getattr(self, 'rc', None) is None:
+                raise RuntimeError(
+                    'Inflow pressure is unkown by WindkesselTone.'
+                )
+            
             pressure = self.rc.compute_value(self.t)
 
         self.wk.update_root_pressure(pressure)
@@ -239,11 +273,12 @@ class WindkesselTone(BaseSolver):
 
     def update_tone_state(self, tension=None, shear=None):
         # get values from windkessel (if not given)
-        if tension is None:
-            k       = self.wk.Nmid
+        if ( tension is None ) or ( shear is None ):
+            k1      = self.wk.Nmid
+            k2      = self.wk.Nfar
             st      = self.wk.generation_state()
-            tension = st['tension'][k:]
-            shear   = st['tau'][k:]
+            tension = st['tension'][k1:k2]
+            shear   = st['tau'][k1:k2]
 
         # set values with unit conversion (SI to cgs)
         self.tone.T_cur    = tension * PA_PER_M_TO_DYN_PER_CM

@@ -173,7 +173,7 @@ class BaseSolver:
         return self._tty_stream
 
 
-    def _define_progress_bar(self, progress, twidth):
+    def _define_progress_bar(self, progress=False, twidth=40):
         return tqdm(
             range(self.Nt), 
             desc='Processing', 

@@ -8,26 +8,20 @@ Class housing methods to solve 1D Navier-Stokes solver for flow in compliant tub
 #%% PACKAGES
 
 # * EXTERNAL LIBRARIES
-from fenics import IntervalMesh, FiniteElement, FunctionSpace, Expression,  \
-                   Measure, Function, split, TestFunction, near,            \
-                   Constant, DirichletBC, derivative, grad, DOLFIN_EPS,     \
-                   NonlinearVariationalProblem, NonlinearVariationalSolver
-                #    as_vector, as_matrix, plot, interpolate, project
-from numpy import pi, log, sqrt, ceil, array
+from fenics import IntervalMesh, near, DOLFIN_EPS, NonlinearVariationalSolver, \
+                   FunctionAssigner
+from fenics import FiniteElement, FunctionSpace, Expression, Measure,          \
+                   Function, split, TestFunction, Constant, DirichletBC,       \
+                   derivative, grad, NonlinearVariationalProblem, CellDiameter
+from numpy import pi, log, sqrt, ceil
+from numpy import array, sum as npsum, diff as npdiff, sort, cumsum, append,   \
+                  interp
 
-sol_dtype = [
-    ('An', 'd'), 
-    ('Un', 'd')
-]
-
-prop_dtype = [
-    ('A0', 'd'), 
-    ('u0', 'd'),
-    ('beta', 'd'), 
-    ('rho', 'd')
-]
+sol_dtype  = [ ('An', 'd'), ('Un', 'd') ]
+prop_dtype = [ ('A0', 'd'), ('u0', 'd'), ('beta', 'd'), ('rho', 'd') ]
 
 # ! i added mpi_comm=self.comm to all Expressions I could find. might cause problems?
+# * seems to work fine and fixed the bug :)
 
 
 #%% CLASS
@@ -42,12 +36,11 @@ class Artery:
             comm
         ):
 
-        if comm is not None:
-            self.comm = comm
-
-        else:
+        if comm is None:
             raise ValueError('no comm, no run')
-        
+
+
+        self.comm = comm
 
         self.artery_id = ii
         self.pass_through = pass_through
@@ -56,14 +49,15 @@ class Artery:
         self.dt     = sol['dt'][0]          # Time Step [s]
         self.plyodr = int(sol['plyodr'][0]) # Poly. order of finite elements
 
-        self._variational_form  = self.crank_nicholson_scheme
-        self.theta  = sol['theta'][0]       # Crank-Nicholson parameter [-]
+        self._variational_form = self.theta_scheme
+        # self._variational_form = self.theta_subg
+        self.theta = sol['theta'][0]        # Theta-scheme parameter [-]
 
         # # FLUID PARAMETERS
         self.u0    = fluid['u0'][0]     # Initial condition for velocity [m/s]
         self.gamma = fluid['gamma'][0]  # Flow Parameter [-]
         self.rho   = fluid['rho'][0]    # Fluid Density [kg/m3]
-        self.pd    = fluid['pd'][0]     # Distal Pressure [Pa]
+        self.pd    = fluid['pd'][0]     # Diastole Pressure [Pa]
         mu         = fluid['mu'][0]     # Fluid Viscosity [Pa s]
 
         # ? flow resistance coefficient
@@ -109,6 +103,11 @@ class Artery:
 
         else: 
             self.outflow_model = 'junction'
+
+
+# # ########################### ################# ###########################
+# # ########################### NUMERICAL  SYSTEM ###########################
+# # ########################### ################# ###########################
 
 
     def define_domain(self):
@@ -165,6 +164,11 @@ class Artery:
         elif self.vessel['state'] == 'stenotic': 
             deg = 4
 
+            kappa = self.vessel['kappa']
+            a1 = self.vessel['a1']
+            a2 = self.vessel['a2']
+            delta = self.vessel['delta']
+
             alpha = 10000
             g_s  = ( alpha*self.vessel['c'] ) / self.L**4
 
@@ -209,7 +213,7 @@ class Artery:
                 "x[0] < a2 - delta ? kappa * beta0 : "
                 "x[0] < a2 + delta ? beta0 + ( kappa*beta0 - beta0 ) * ( 1 - ( 3*pow((x[0]-a2+delta)/(2*delta),2) - 2*pow((x[0]-a2+delta)/(2*delta),3) ) ) :"
                 "beta0",
-                degree=3, beta0=self.beta, kappa=self.kappa, a1=self.a1, a2=self.a2, delta=self.delta, mpi_comm=self.comm
+                degree=3, beta0=self.beta, kappa=kappa, a1=a1, a2=a2, delta=delta, mpi_comm=self.comm
             )
 
             self.dbeta0 = Expression(
@@ -220,7 +224,7 @@ class Artery:
                 "x[0] < a2 + delta ? "
                 "-(kappa*beta0 - beta0) * (6*((x[0]-a2+delta)/(2*delta)) - 6*pow((x[0]-a2+delta)/(2*delta),2)) / (2*delta) : "
                 "0.0",
-                degree=2, beta0=self.beta, kappa=self.kappa, a1=self.a1, a2=self.a2, delta=self.delta, mpi_comm=self.comm
+                degree=2, beta0=self.beta, kappa=kappa, a1=a1, a2=a2, delta=delta, mpi_comm=self.comm
             )
             
         else: 
@@ -344,18 +348,23 @@ class Artery:
         self.bcs = [bc_inlet, bc_outlet]
 
         # # BUILD SOLVER
-        J       = derivative(self.vp, self.U) # ? Jacobian
-        problem = NonlinearVariationalProblem(self.vp, self.U, self.bcs, J=J)
+        Jacobian = derivative(self.vp, self.U)
+        problem  = NonlinearVariationalProblem(
+            self.vp, 
+            self.U, 
+            self.bcs, 
+            J=Jacobian
+        )
         self.solver = NonlinearVariationalSolver(problem)
         self.solver.parameters.update(solver_params)
 
 
-    def crank_nicholson_scheme(self, dx, A, u, An, un, psi_a, psi_u):
+    def theta_scheme(self, dx, A, u, An, un, psi_a, psi_u):
         """
-        Variational form using a Crank-Nicholson time scheme.
+        Variational form using a Theta time scheme.
         """
         
-        # Area Equation
+        # # Continuity Equation
         AF = A*psi_a*dx     \
             - An*psi_a*dx   \
             + self.dt * (
@@ -363,7 +372,7 @@ class Artery:
                 + (1-self.theta) * ( grad(An*un)[0]*psi_a*dx )
             )
 
-        # Momentum Equation
+        # # Momentum Equation
         c2 = self.beta0/2/self.rho/self.A0 
         # ? not full c2, missing 'sqrt(A)/A' but it is included later
 
@@ -373,16 +382,16 @@ class Artery:
         uF = u*psi_u*dx     \
             - un*psi_u*dx   \
             + self.dt * (
-                #? Momentum Advection
+                # ? Momentum Advection
                 self.theta       * alpha * u  * grad(u)[0]  * psi_u * dx
                 + (1-self.theta) * alpha * un * grad(un)[0] * psi_u * dx
-                #? Pressure Forcing
+                # ? Pressure Forcing
                 + self.theta     * ( ( c2 / pow(A +DOLFIN_EPS,0.5) ) * grad(A )[0] * psi_u * dx )
                 + (1-self.theta) * ( ( c2 / pow(An+DOLFIN_EPS,0.5) ) * grad(An)[0] * psi_u * dx )
-                #? Viscous Dissipation
+                # ? Viscous Dissipation
                 + self.theta     * ( self.Kr * u  / (A +DOLFIN_EPS) ) * psi_u * dx
                 + (1-self.theta) * ( self.Kr * un / (An+DOLFIN_EPS) ) * psi_u * dx
-                #? Reference Area Pressure Forcing
+                # ? Reference Area Pressure Forcing
                 + self.theta     * (
                       ( self.beta0 / self.rho )
                     * ( ( 1 / ( 2 * pow(self.A0,1.5) ) ) - ( pow(A +DOLFIN_EPS,0.5) / pow(self.A0,2) ) )
@@ -393,7 +402,7 @@ class Artery:
                     * ( ( 1 / ( 2 * pow(self.A0,1.5) ) ) - ( pow(An+DOLFIN_EPS,0.5) / pow(self.A0,2) ) )
                     * self.dA0 
                 ) * psi_u * dx
-                #? Vessel Material Pressure Forcing
+                # ? Vessel Material Pressure Forcing
                 + self.theta     * ( 
                       ( 1 / self.rho / self.A0 ) 
                     * ( pow(A +DOLFIN_EPS,0.5) - pow(self.A0,0.5) ) 
@@ -407,7 +416,12 @@ class Artery:
             )
         
         return AF + uF
-    
+
+
+# # ############################ ############### ############################
+# # ############################ SOLVER  METHODS ############################
+# # ############################ ############### ############################
+
 
     def solve(self):
         """
@@ -475,3 +489,197 @@ class Artery:
             ),
             dtype=prop_dtype
         )
+
+
+# # ############################# ############# #############################
+# # ############################# STEADY  STATE #############################
+# # ############################# ############# #############################
+
+
+    def _nodes(self):
+        if not hasattr(self, '_xs'):
+            self._xs = sort(self.mesh.coordinates()[:, 0])
+
+        return self._xs
+
+
+    def _A0_nodes(self):
+        if not hasattr(self, '_A0n'):
+            self._A0n = array([self.A0(x,) for x in self._nodes()])
+
+        return self._A0n
+
+
+    def _beta0_nodes(self):
+        if not hasattr(self, '_b0n'):
+            self._b0n = array([self.beta0(x,) for x in self._nodes()])
+
+        return self._b0n
+        
+
+    def resistance(self):
+        '''
+        Computes the viscous resistance [Pa s/m3] as a sum of the resistance per unit length. Assumes equivilant velocity profile (gamma) as in the transient solver (through self.Kr).
+
+        Kr = 2 * pi * (gamma + 2) * mu / rho
+        R  = 2 * pi * (gamma + 2) * mu * integral [ 1 / A0^2 ] dx
+
+        HPL resistance assumes a parabolic profile (gamma=2).
+        '''
+        
+        A0     = self._A0_nodes()
+        A_cell = 0.5 * (A0[:-1] + A0[1:])
+        return float(
+            npsum(self.Kr * self.rho * npdiff(self._nodes()) / A_cell**2)
+        )
+
+
+    def set_steady_state(self, P_out, Q, nitr=10):
+        '''
+        Set (A, u) to the steady state for outlet pressure P_out and flow Q.
+        '''
+
+        xs, A0, b0 = self._nodes(), self._A0_nodes(), self._beta0_nodes()
+        kr = self.Kr * self.rho
+        A  = A0.copy()
+
+        # # Compute pressurised area and velocity
+        # compute pressure along vessel
+        for _ in range(nitr):
+            A_cell = 0.5 * (A[:-1] + A[1:])
+            r_cell = kr * npdiff(xs) / A_cell**2
+            R_to_L = append(cumsum(r_cell[::-1])[::-1], 0.0)
+            P      = P_out + Q * R_to_L
+
+            # inverted tube law 
+            A      = (sqrt(A0) + (P - self.pd) * A0 / b0) ** 2
+
+        # compute velocity from flow and area
+        U = Q / A
+
+        # # Assign A/u onto mixed scaler space
+        # coordinates of dofs in W scaler space
+        X  = self.W.tabulate_dof_coordinates()[:, 0]
+
+        # interpolate numpy arrays onto scaler functions on W
+        fA, fU = Function(self.W), Function(self.W)
+
+        # set area in vector
+        fA.vector().set_local(interp(X, xs, A))
+        fA.vector().apply('insert')
+
+        # set velocity in vector
+        fU.vector().set_local(interp(X, xs, U))
+        fU.vector().apply('insert')
+
+        # assign scaler functions onto the mixed scaler space V 
+        FunctionAssigner(self.V, [self.W, self.W]).assign(self.Un, [fA, fU])
+        self.U.assign(self.Un)
+
+        # set boundary conditions
+        self.inlet.assign(U[0])
+        self.outlet.assign(
+            U[-1] if self.outflow_model == 'reflective' 
+            else A[-1]
+        )
+
+
+# # ################################ ####### ################################
+# # ################################ TESTING ################################
+# # ################################ ####### ################################
+
+    def set_zero_flow_state(self):
+        '''
+        Zero-flow (zero-velocity) initial conditions.
+
+        Initial area is computed assuming a non-zero diastolic pressure and with P-P_e=0 (transmural pressure).
+
+        Equation 16 in Boileau et al. (2015).
+
+        If Pd=0, then Ai=A0.
+        '''
+
+        Ai = Expression(
+            'Ad * pow(1-sqrt(Ad)*(P_d/beta), 2)', 
+            degree=2, 
+            Ad=self.A0,         # expression for A0(x)
+            P_d=self.pd,        # diastolic pressure
+            beta=self.beta0,    # expression for beta(x)
+            mpi_comm=self.comm
+        )
+
+        ui = Expression(
+            '0', 
+            degree=2,
+            u0=self.u0, 
+            mpi_comm=self.comm
+        )
+
+        self.Un.assign(
+            Expression(
+                ('A0', 'u0'), 
+                degree=2, 
+                A0=Ai, 
+                u0=ui, 
+                mpi_comm=self.comm
+            )
+        )
+
+
+    def theta_subg(self, dx, A, u, An, un, psi_a, psi_u):
+        """
+        Variational form using a Theta / Crank-Nicholson time scheme with SUPG stabilization.
+        """
+        # # Helper expressions for spatial operators at a given state (A_s, u_s)
+        c2 = self.beta0 / (2.0 * self.rho * self.A0)
+        alpha = (self.gamma + 2.0) / (self.gamma + 1.0)
+
+        def spatial_A(A_s, u_s):
+            return grad(A_s * u_s)[0]
+
+        def spatial_u(A_s, u_s):
+            advection = alpha * u_s * grad(u_s)[0]
+            pressure  = (c2 / pow(A_s + DOLFIN_EPS, 0.5)) * grad(A_s)[0]
+            viscous   = self.Kr * u_s / (A_s + DOLFIN_EPS)
+            ref_area  = (
+                (self.beta0 / self.rho)
+                * ((1.0 / (2.0 * pow(self.A0, 1.5))) - (pow(A_s + DOLFIN_EPS, 0.5) / pow(self.A0, 2)))
+                * self.dA0
+            )
+            material  = (
+                (1.0 / (self.rho * self.A0))
+                * (pow(A_s + DOLFIN_EPS, 0.5) - pow(self.A0, 0.5))
+                * self.dbeta0
+            )
+            return advection + pressure + viscous + ref_area + material
+
+        # # Strong PDE Residuals
+        R_A = (A - An) / self.dt + self.theta * spatial_A(A, u) + (1.0 - self.theta) * spatial_A(An, un)
+        R_u = (u - un) / self.dt + self.theta * spatial_u(A, u) + (1.0 - self.theta) * spatial_u(An, un)
+
+        # # Standard Galerkin Weak Form
+        AF = self.dt * R_A * psi_a * dx
+        uF = self.dt * R_u * psi_u * dx
+
+        # # SUPG Stabilization Term (REPLACED BLOCK)
+        # 1. Freeze wave speed & tau at previous step (An, un) for smooth Newton Jacobian
+        c_sq = c2 * pow(An + DOLFIN_EPS, 0.5)
+        u_mag = pow(pow(un, 2) + 1e-8, 0.5)
+        lambda_max = 0.5 * (1.0 + alpha) * u_mag + pow(
+            pow(0.5 * (alpha - 1.0) * un, 2) + c_sq, 0.5
+        )
+
+        # 2. Space-time SUPG parameter tau (accounts for both dt and h)
+        h = CellDiameter(self.mesh)
+        tau = pow(pow(2.0 / self.dt, 2) + pow(2.0 * lambda_max / h, 2), -0.5)
+
+        # 3. Transpose flux Jacobian applied to test function gradients
+        A_th = self.theta * A + (1.0 - self.theta) * An
+        u_th = self.theta * u + (1.0 - self.theta) * un
+
+        J_T_psi_A = u_th * grad(psi_a)[0] + (c2 / pow(A_th + DOLFIN_EPS, 0.5)) * grad(psi_u)[0]
+        J_T_psi_u = A_th * grad(psi_a)[0] + alpha * u_th * grad(psi_u)[0]
+
+        supg = self.dt * tau * (J_T_psi_A * R_A + J_T_psi_u * R_u) * dx
+
+        return AF + uF + supg

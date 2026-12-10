@@ -15,12 +15,15 @@ try:
 except OSError:
     twidth = 40  # fallback if terminal size not available
 
-import sys
+import gc
 import time
+from sys import exit
 
 # * INTERNAL PACKAGES
 from lib.io.base_io     import BaseIO as IO
 from lib.etc.registries import SOLVER_REGISTRY
+
+from lib.plotova import PlotOVA
 
 #%% CLASS
 class OVA:
@@ -49,7 +52,14 @@ class OVA:
                     f'No main.cfg found in {case_directory}'
             )
 
-        # ? read main.cfg
+        # # CHECK IF PLOT ARGUMENT HAS BEEN GIVEN
+        if args.plot >= 0:
+            PlotOVA(case_directory, args.plot)
+            exit()
+
+        print('no plotting')
+
+        # # READ main.cfg
         config = ConfigParser(inline_comment_prefixes=('#', ';'))
         config.read(f'{case_directory}/main.cfg')
         
@@ -57,9 +67,7 @@ class OVA:
         solution  = IO._parse_section(config, 'solution')   # parse section
         solver_id = solution['solver'][0]                   # solver name
         pars = ['time', 'write_trigger', 'write_increment']
-        solver_args = {
-            par: solution[par][0] for par in pars
-        }
+        solver_args = {par: solution[par][0] for par in pars}
 
         # get parameters for primary inflow condition
         inflow = IO._parse_section(config, 'inflow')
@@ -109,7 +117,7 @@ class OVA:
 
         # ? evolve time until end time
         self.display_sim_text()
-        sol.time_evolution(sol._define_progress_bar(args.progress, twidth))
+        sol.time_evolution(sol._define_progress_bar(args.progress_bar, twidth))
 
         time_end = time.time()
         run_time = time_end - time_start
@@ -120,6 +128,14 @@ class OVA:
         # TODO can pass sol to the plotter, use cli argument to choose
 
         # # END
+        # Garbage collection:
+        if comm is not None:
+            comm.Barrier()
+
+        del sol, solver, module
+        gc.collect()
+
+        # end text
         self.display_end_text()
 
 
@@ -169,7 +185,24 @@ class OVA:
             )
 
 
+    def find_survivors(
+            names=('Mesh', 'FunctionSpace', 'Function', 'Vec', 'Mat', 'KSP',
+                   'PETScKrylovSolver', 'XDMFFile', 'HDF5File', 'Comm'),
+            roots=('dolfin', 'petsc4py', 'slepc4py', 'ufl', 'mpi4py')
+    ):
 
+        
+        out = []
+        for o in gc.get_objects():
+            try:
+                t = type(o)
+                mod = t.__dict__.get('__module__', None) if isinstance(t.__dict__.get('__module__'), str) \
+                    else getattr(t, '__module__', None)
+                if isinstance(mod, str) and mod.split('.')[0] in roots and t.__name__ in names:
+                    out.append(o)
+            except Exception:
+                continue
+        return out
 
 
 

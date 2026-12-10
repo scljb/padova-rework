@@ -1,0 +1,19 @@
+I MAY NOT NEED TO DO ANY FANCY AVERAGE/FILTERING OF TENSION/SHEAR. 
+
+IT ALREADY SEES A "FILTERED" VIEW OF THE PRESSURE PURTURBATION UPREAM. 
+
+THROUGH THE RCR. I USE Q_OUT TO PRODUCE TENSION/SHEAR.
+
+WHILE Q_IN CAN BE PERIODIC; Q_OUT SHOULD BE FAIRLY STEADY.
+
+
+
+
+test without the HP steady state solver for arteries.
+use reference state resistance complaince
+create testing fourier inflow with "realistic" mean 
+    (use experimental "baseline" data)
+run until steady state flow out (5-10 cardiac cycles)
+    update capacitor pressure
+    cP may oscilate but qout should be steady-ish
+    

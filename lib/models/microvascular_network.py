@@ -315,11 +315,17 @@ class MicrovascularNetwork:
             Young's Modulus multiplied by the vessel thickness.
         '''
 
-        k1 = 2e7
-        k2 = -22.53
-        k3 = 8.65e5
+        # constants for radius in cm
+        # k1 = 2e7        # g / cm / s2
+        # k2 = -22.53     # 1 / cm
+        # k3 = 8.65e5     # g / cm / s2
 
-        # if radius < 5e-4: radius = 5e-4
+        # constants for radius in m
+        k1 = 2e6        # Pa  (kg / m / s2)
+        k2 = -2253      # 1/m
+        k3 = 8.65e4     # Pa  (kg / m / s2)
+
+        # threshold check 
         radius = 5e-4 if radius < 5e-4 else radius
         
         return ( k1 * exp(k2 * radius) + k3 ) * radius

@@ -1,9 +1,12 @@
 """
 auth: L. J. Barratt
 date: 22/09/26
-
-
 """
+
+# ! USES OLD MICRO-FLOW MODEL.
+# ! USES OLD TONE-REG MODEL.
+# ! DEPRECATED. DO NOT USE.
+
 
 #%% PACKAGES
 

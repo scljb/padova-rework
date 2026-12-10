@@ -1,9 +1,9 @@
 """
 auth: L. J. Barratt
 date: 02/09/26
-
-
 """
+
+# ! USES OLD MICRO-FLOW MODEL.
 
 #%% PACKAGES
 

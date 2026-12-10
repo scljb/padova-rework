@@ -1,9 +1,9 @@
 """
 auth: L. J. Barratt
 date: 22/09/26
-
-
 """
+
+# ! DEPRECATED. DO NOT USE.
 
 #%% PACKAGES
 

@@ -23,6 +23,8 @@ class ArterialNetworkWK(ArterialNetwork):
 
     def create_system(self):
 
+        self.debug_junction = False
+
         # # INITIALISE ARTERIAL NETWORK
         super().create_system()
 
@@ -37,28 +39,37 @@ class ArterialNetworkWK(ArterialNetwork):
             raise ValueError('time steps do not match')
         
         # instance windkessel class for each terminal
-        self.wk_models = list(range(len(self.local_terminals)))
+        # self.wk_models = list(range(len(self.local_terminals)))
+        self.wk_models = {}
+        idx = 0 # for indexing the input lists (in order of terminals)
         for ii in self.local_terminals:
+
+            # print(self.arteries[ii].artery_id, self.arteries[ii].is_root, self.arteries[ii].is_terminal, ii)
 
             # ? check terminal outflow model is a windkessel
             if self.arteries[ii].outflow_model != 'wk':
-                raise NotImplementedError('mismatched boundary types are not supported')
+                raise RuntimeError('all terminals must use a WK model')
 
             # ? get the inputs for this model
-            wk_io = self.io.get_model_data('Windkessel', indx=ii)
+            # wk_io = self.io.get_model_data('Windkessel', indx=ii)
+            wk_io = self.io.model_io['Windkessel']
 
             # ? require equal time steps. if none present, set equal
             wkdt = wk_io.solution.get('dt', [None])[0]
             if ( wkdt is not None ) and ( wkdt != self.dt ):
                 raise ValueError('time steps do not match')
 
-            # ? vascular properties
-            vkeys = [ 'r1', 'r2', 'c' ]
-            vasc  = self.extract_values(wk_io.vascular, vkeys, ii)
+            # ? get the inputs for this model
+            fluid = self.extract_all_keys(wk_io.fluid)
+            vasc = self.extract_all_keys(wk_io.vascular, ii=idx)
+            idx += 1
 
-            # ? fluid properties
-            fkeys = [ 'capacitor_pressure', 'outflow_pressure' ]
-            fluid = self.extract_values(wk_io.fluid, fkeys, ii)
+            # ! FOR COMPARISON TO ALASTRUEY
+            # * replaces the R1 parameter from the input file to the characteristic impedance of the coupled (feed) artery
+            # * e.g. for gaussian pulse with RCR outlet
+            # artery = self.arteries[ii]
+            # Z0 = artery.rho * artery.c0o / artery.A0o
+            # vasc['r1'] = Z0
 
             # ? instance class
             self.wk_models[ii] = Windkessel(
@@ -68,6 +79,45 @@ class ArterialNetworkWK(ArterialNetwork):
                 fluid,
                 wkid=ii
             )
+
+
+    def initialise_solver(self, called=False):
+        ''' Initialise to a zero-flow state. '''
+
+        if self.rank == 0:
+            self.rc.plot(t_start=0, t_end=self.tend, show_mean=True)
+
+        # exit()
+
+        # # Set zero-flow state in each artery
+        for ii in self.local_arteries:
+            self.arteries[ii].set_zero_flow_state()
+
+        # # Steady state solve of each Windkessel
+        for ii in self.local_terminals:
+            artery = self.arteries[ii]
+            wk     = self.wk_models[ii]
+
+            # artery properties
+            L    = artery.L
+            A0   = artery.A0(L,)
+            beta = artery.beta0(L,)
+            pd   = artery.pd
+            Un   = artery.probe_spatial_solutions(L)
+            An   = Un['An']
+
+            # compute boundary pressure at arterial outlet
+            P_As = pd + ( beta/A0 ) * ( pow(An,0.5) - pow(A0,0.5) )
+
+            # set inflow pressure, solve steady state
+            wk.update_root_pressure(P_As)
+            wk.steady_state_solve()
+
+
+        # # Write initial solution as t=0
+        if not called:
+            self.m_attrs = self.get_model_dict(a=self)
+            self.io.write_solutions(-1, 0, **self.m_attrs)
         
 
     def update_terminal_condition(self, step):
@@ -112,7 +162,7 @@ class ArterialNetworkWK(ArterialNetwork):
             wk.solve()
 
             # ? write windkessel solution to file
-            self.io.models['Windkessel'].write_solution(
+            self.io.model_io['Windkessel'].write_solution(
                 step, self.t, wk
             )
 

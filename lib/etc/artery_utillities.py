@@ -7,57 +7,111 @@ from scipy.linalg import lu_factor, lu_solve
 from numpy import sqrt, array, linalg, abs, zeros, all, isfinite, maximum, inf
 from dolfin import FunctionSpace, interpolate
 
+import math
+
 
 # # ############################################################################
 # # ARTERIAL ROOT CONDITION
 # # ############################################################################
 
+
+def inflow_rate(artery, Qin, tol=1e-10, max_iter=50):
+    """
+    Impose inlet flow Qin from the backward invariant Wb(A*,u*) = Wb(AR,uR).
+
+    Q(A) = Wp*A + 4k*A**1.25 is convex. Newton is started to the right of
+    the root, on the increasing branch (u+c > 0), where it converges
+    monotonically. A root exists iff Qin >= Qmin.
+    `tol` is relative to the flow scale A0*c0. Returns (As, us, uR).
+    """
+
+    AR, uR = artery.Un(0)
+    k  = math.sqrt(artery.beta / (2 * artery.rho * artery.A0i))
+    c0 = k * artery.A0i**0.25
+    Wp = uR - 4 * k * AR**0.25
+    Qref = artery.A0i * c0
+
+    # cR = k * AR**0.25
+    # print(f"Qin={Qin:.3e} AR={AR:.3e} A0i={artery.A0i:.3e} "
+    #     f"uR={uR:.3e} cR={cR:.3e} c0={k*artery.A0i**0.25:.3e} uR+cR={uR+cR:.3e}")
+
+    Q = lambda A: A * (Wp + 4 * k * A**0.25)
+
+    # Lower limit of the increasing branch (u+c = 0) and existence check
+    if Wp < 0:
+        A_min = (-Wp / (5 * k))**4
+        Q_min = Wp * A_min / 5
+        if Qin < Q_min:
+            raise RuntimeError(f"No inlet solution: Qin={Qin:.3e} < Qmin={Q_min:.3e} "
+                               f"(AR={AR}, uR={uR}, uR+cR={uR + k*AR**0.25:.3e})")
+    else:
+        A_min = 0.0
+
+    # Start right of the root: on the increasing branch with Q(As) >= Qin
+    As = max(AR, 1.01 * A_min)
+    while Q(As) < Qin:
+        As *= 1.5
+
+    for _ in range(max_iter):
+        cs = k * As**0.25
+        us = Wp + 4 * cs
+        R  = Qin - As * us
+        if abs(R) < tol * Qref:
+            return As, us, uR
+        dQdA = Wp + 5 * cs
+        if dQdA <= 0:
+            raise RuntimeError(f"u+c={dQdA:.3e} <= 0 at As={As}, Qin={Qin}")
+        As += R / dQdA          # R <= 0 here, so As moves left, staying >= root
+
+    raise RuntimeError(f"No convergence: Qin={Qin}, AR={AR}, uR={uR}, R={R:.3e}")
+
+
 def inflow_rate_adaptive(
-        artery, Qin, 
-        tol=1e-12, max_iter=1000, 
-        alpha=1.0, min_alpha=0.1, alpha_decay=0.7
+        artery, Qin, tol=1e-12, max_iter=1000,
     ):
     """
     Approach to employ a flow condition based on Alastruey, et al. (2012).
 
-    Compute the unique state (As, Us) where Qin=As*Us and Wb(As,Us)=Wb(Ar,Ur). Automatically adjusts damping factor if convergence fails.
+    Compute the unique state (As, Us) where Qin=As*Us and Wb(As,Us)=Wb(Ar,Ur).
     """
 
     # # CURRENT CONDITIONS
     Ar, Ur = artery.Un(0,)
     As = Ar                         # initial guess for area
-    current_alpha = alpha           # starting damping coefficient
 
-    # # NEWTON STEPPING WITH LINE SEARCH
-    for _ in range(10):  # Try reducing alpha up to 10 times if necessary
+    # ? constants
+    # c0 = artery.c0(0,)
+    # u0 = artery.u0
+    k  = pow(artery.beta / 2 / artery.rho / artery.A0i, 0.5)
+    W2 = Ur - 4 * pow(Ar, 0.25) * k
 
-        As = Ar  # Reset initial guess for each attempt
-        for idx in range(max_iter):
-            tmp = pow(artery.beta / 2 / artery.rho / artery.A0i, 0.5)
-            W2 = Ur - 4 * pow(Ar, 0.25) * tmp
-            cAs = pow(As, 0.25) * tmp
-            dcdA = 0.25 * pow(As, -0.75) * tmp
+    # # NEWTON STEPPING
+    for _ in range(max_iter):
+        cAs  = pow(As, 0.25) * k
+        dcdA = 0.25 * pow(As, -0.75) * k
+        Us   = W2 + 4 * cAs
 
-            R = Qin - As * W2 - 4 * As * cAs
-            dRdA = W2 + 4 * (cAs + As * dcdA)
+        # R = Qin - As * W2 - 4 * As * cAs
+        R = Qin - As * Us
+        dRdA = W2 + 4 * (cAs + As * dcdA)
 
-            if abs(R) < tol:
-                #!print(f'Proximal Conditons: Newton-Raphson method converged in {idx} steps.')
-                Us = W2 + 4 * cAs
-                return As, Us, Ur
+        if abs(R) < tol:
+            return As, Us, Ur
 
-            As += current_alpha * (R / dRdA)
+        As += R / dRdA
 
-        # If we reach here, Newton-Raphson did not converge; reduce damping
-        current_alpha *= alpha_decay
-        if current_alpha < min_alpha:
-            break  # Stop if damping becomes too small
+        # check for negative areas
+        if As <= 0:
+            raise RuntimeError(
+                f'Newton step gave negative area.'
+            )
 
-    raise RuntimeError(f'Proximal Conditions: Newton-Raphson method did not converge after adjusting damping. Last alpha={current_alpha:.2f}')
+
+    raise RuntimeError(f'Proximal Conditions: Newton loop did not converge.')
 
 
 # # ############################################################################
-# # LU SOLVER IN NEWTON-RAPHSON ITERATIVE LOOP WITH LINE-SEARCH
+# # NEWTON-RAPHSON ITERATIVE LU SOLVER WITH LINE-SEARCH
 # # ############################################################################
 
 def nrluls(junction, jacobian, x0, args=(), tol=1e-9, max_iter=50):
@@ -69,14 +123,14 @@ def nrluls(junction, jacobian, x0, args=(), tol=1e-9, max_iter=50):
     
     area_idx = [0, 2, 4]
 
-    for it in range(max_iter):
+    for itr in range(max_iter):
 
         F = array(junction(x, *args), dtype=float)
         J = array(jacobian(x, *args), dtype=float)
 
         if not (all(isfinite(F)) and all(isfinite(J))):
             raise ValueError(
-                f'Non-finite residual/Jacobian at iter {it}, x={x}'
+                f'Non-finite residual/Jacobian at iter {itr}, x={x}'
             )
 
         # row-equilibrate so no single equation dominates the merit function
@@ -108,7 +162,7 @@ def nrluls(junction, jacobian, x0, args=(), tol=1e-9, max_iter=50):
 
         else:
             raise ValueError(
-                f'Line search failed at iter {it}; |F|={Fnorm:.3e}, x={x}'
+                f'Line search failed at iter {itr}; |F|={Fnorm:.3e}, x={x}'
             )
 
         
@@ -258,9 +312,8 @@ def splitting(a1, a2, a3, ids=None, _cache={}):
     An_c, Un_c            = s3['An'], s3['Un']
 
     # ! the cache key stores the solutions of the pevious solve
-    # ! use this of the current values to see if things have changes
-    # ! if not, re-apply the old solution and skip the solve
-    # ! if yes, use the 
+    # ! use this as the first initial guess.
+    # ! if it fails, fall back on using the currect step as the IC
 
     # build cache key from artery reference areas (unique per junction)
     cache_key = ids if ids is not None else (a1['A0'], a2['A0'], a3['A0'])
@@ -277,13 +330,13 @@ def splitting(a1, a2, a3, ids=None, _cache={}):
     assert all(isfinite(args)), "NaN/inf in junction inputs"
 
     # ? try first with cached values
-    try:
-        solution = nrluls( junction, jacobian, x0, args=args )
-    except ValueError:
-        if x0 is x0_cold:
-            raise
+    # try:
+    #     solution = nrluls( junction, jacobian, x0, args=args )
+    # except ValueError:
+    #     if x0 is x0_cold:
+    #         raise
         
-        solution = nrluls( junction, jacobian, x0_cold, args=args )
+    solution = nrluls( junction, jacobian, x0_cold, args=args )
 
 
     As_a, Us_a, As_b, Us_b, As_c, Us_c = solution
@@ -307,7 +360,7 @@ def _vertex_coefficients(artery):
     return artery._cfl_cache
 
 
-def check_stability(idx, artery, dt, disp=False, u_limit=3.0):
+def check_stability(idx, artery, dt, disp=False, u_limit=12.0):
     '''
     Function to check the stability of a coupled 
     hyperbolic system via the CFL condition:
@@ -343,6 +396,7 @@ def check_stability(idx, artery, dt, disp=False, u_limit=3.0):
     if cfl >= 0.5:
         raise RuntimeError(
             f'Artery {idx} unstable: CFL={cfl:.4f} at vertex {k}/{n}'
+            f'CFL = (dt /dx) * max(| u + c |) <= 0.5'
         )
     
     if umax > u_limit:

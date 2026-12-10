@@ -31,10 +31,11 @@ class VectorisedToneRegulation:
         self.tau_theta = time_constants['tau_theta']
 
         # # NETWORK PROPERTIES
-        k        = network.Nmid
-        self.gen = network.gen[k:]            # generation numbers
-        self.n   = self.gen.size              # number of regulated generations
-        r_um     = network.radius0[k:] * 1e6  # [m] -> [um], reference radii
+        k1       = network.Nmid     # start of vaso-active generations
+        k2       = network.Nfar     # end   of vaso-active generations
+        self.gen = network.gen[k1:k2]            # generation numbers
+        self.n   = self.gen.size                 # no. of regulated generations
+        r_um     = network.radius0[k1:k2] * 1e6  # [m] -> [μm], reference radii
 
         # # COEFFICIENTS
         # ? define passive and active tension coefficients
@@ -155,6 +156,9 @@ class VectorisedToneRegulation:
 
 
     def _Tactive(self, lmbda):
+
+        # ! check paper(s) for pi*r^2 term in this eqn
+
         return self.cact1 * exp( 
             - ( ( lmbda - self.cact2 ) / self.cact3 )**2 
         )
@@ -181,6 +185,11 @@ class VectorisedToneRegulation:
         self.lmbda_b = self.lmbda.copy()
 
 
+# # ########################### ################### #########################
+# # ########################### SOLVER COEFFICIENTS #########################
+# # ########################### ################### #########################
+    
+
     def update_coefficients(self, r):
         '''
         r : array of vessel radii [μm], one per regulated generation.
@@ -203,12 +212,15 @@ class VectorisedToneRegulation:
 
     def _compute_tension_coefficients(self, d):
         '''
-        r : vessel radius [um]. 
+        r : vessel radius [μm]. 
         Valid range d ~ 40-180 micro meters.
         Sets cpas1, cpas2, cact1, cact2, cact3 from diameter, d [μm].
 
         Relations from Fry, Roy, and Secomb (2013).
         '''
+
+        # ! CHECK THE UNITS OF THESE EQUATIONS
+        # * SHOULD UNITS BE CM?
 
         # # PASSIVE TENSION
         # ? passive tension at lmbda=1
@@ -230,16 +242,24 @@ class VectorisedToneRegulation:
 
     def _compute_tone_coefficients(self, d):
         '''
-        r : vessel radius [um]. 
+        r : vessel radius [μm]. 
         Valid range 2r = d ~ 40-180 micro meters.
         Sets cmyo and ctau from diameter.
 
         Relations from Fry, Roy, and Secomb (2013).
         '''
 
+        # ! CHECK THE UNITS OF THESE EQUATIONS
+        # * SHOULD RADIUS BE IN MICRO METERS? MAYBE CM?
+
         self.cmyo = 1.3690 / d;
         self.ctau = 0.0258;
         self.cmet = 5000;
+
+
+# # ############################ ################# ##########################
+# # ############################ GETTERS & SETTERS ##########################
+# # ############################ ################# ##########################
     
 
     def _as_array(self, x):
@@ -294,34 +314,6 @@ class VectorisedToneRegulation:
 
 
 
-    # def passive_stretch(self, P):
-    #     '''
-    #     Passive (tone-free) stretch lmbda_p = Dp(P)/Dp100 at pressure P [Pa],
-    #     from exp(cpas2 (lmbda_p - 1)) = (P / 100 mmHg) lmbda_p, per generation.
-    #     Uses the coefficients evaluated at Dp100. Vectorised bisection.
-    #     '''
-
-    #     p = self._as_array(P) / P100
-    #     f = lambda l: exp(self.cpas2 * (l - 1.0)) - p * l
-
-    #     a = full(self.n, 0.02)
-    #     b = full(self.n, 3.0)
-    #     if any(f(a) * f(b) > 0):
-    #         raise RuntimeError('No passive stretch bracket (check pressure and Dp100).')
-
-    #     fa = f(a)
-    #     for _ in range(60):
-    #         m    = 0.5 * (a + b)
-    #         fm   = f(m)
-    #         left = fa * fm <= 0
-    #         b    = where(left, m, b)
-    #         a    = where(left, a, m)
-    #         fa   = where(left, fa, fm)
-
-    #     return 0.5 * (a + b)
-
-
-
     # def stiffness_ratio(self):
     #     '''
     #     d(T_wall)/d(lmbda) at the basal state (theta = 0.5), divided by T_cur.
@@ -333,54 +325,5 @@ class VectorisedToneRegulation:
     #     dTpas = self.cpas1 * self.cpas2 * exp(self.cpas2 * (lb - 1.0))
     #     dTact = self._Tactive(lb) * (-2.0 * (lb - self.cact2) / self.cact3**2)
     #     return lb * (dTpas + 0.5 * dTact) / self.T_cur
-
-
-
-
-    # def calibrate(self, lmbda_b=1.0):
-    #     '''
-    #     Scale cpas1 and cact1 of every generation by one factor,
-
-    #         scale = T_cur / ( cpas1_fit e^{cpas2 (lmbda_b - 1)}
-    #                           + 0.5 cact1_fit exp(-((lmbda_b - cact2)/cact3)^2) ),
-
-    #     so that the wall tension at the basal stretch lmbda_b and theta = 0.5
-    #     equals T_cur. The ratio cact1/cpas1 and all shape parameters are
-    #     preserved. Also sets the reference tone (c_tone) and tension (T_ref).
-    #     Call once at the basal state, after T_cur, myo_term and tau_term are
-    #     set. lmbda_b is a scalar or an array (one value per generation); 1
-    #     puts the basal state at Dp100. Safe to repeat.
-    #     '''
-
-    #     theta_ss = 0.5
-
-    #     if any(self.T_cur <= 0):
-    #         raise ValueError('T_cur must be positive in every generation to calibrate.')
-
-    #     self.lmbda_b = self._as_array(lmbda_b)
-    #     lb           = self.lmbda_b
-
-    #     Tw_fit = (self.cpas1_fit * exp(self.cpas2 * (lb - 1.0))
-    #               + theta_ss * self.cact1_fit * exp(-((lb - self.cact2) / self.cact3)**2))
-    #     self.scale = self.T_cur / Tw_fit
-    #     self.cpas1 = self.scale * self.cpas1_fit
-    #     self.cact1 = self.scale * self.cact1_fit
-
-    #     # ? reference tone and tension; S_tone = 0 at the basal state
-    #     self.c_tone = self.tau_term + self.met_term - self.myo_term
-    #     self.T_b  = self.T_cur.copy()
-
-    #     # ? basal state (lmbda is relative to the basal radius)
-    #     self.lmbda = ones(self.n)
-    #     self.theta = full(self.n, theta_ss)
-
-
-
-
-
-
-
-
-
 
 
