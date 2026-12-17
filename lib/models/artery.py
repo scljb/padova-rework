@@ -49,8 +49,8 @@ class Artery:
         self.dt     = sol['dt'][0]          # Time Step [s]
         self.plyodr = int(sol['plyodr'][0]) # Poly. order of finite elements
 
-        self._variational_form = self.theta_scheme
-        # self._variational_form = self.theta_subg
+        # self._variational_form = self.theta_scheme
+        self._variational_form = self.theta_subg
         self.theta = sol['theta'][0]        # Theta-scheme parameter [-]
 
         # # FLUID PARAMETERS
@@ -252,10 +252,8 @@ class Artery:
         # # INITIAL BOUNDARY STATES
         self.A0i = self.A0(0,)              # Inlet reference area
         self.A0o = self.A0(self.L,)         # Outlet reference area
-
         self.beta0i = self.beta0(0,)        # Inlet reference beta
         self.beta0o = self.beta0(self.L,)   # Outlet reference beta
-
         self.c0i = self.c0(0,)              # Inlet reference wave speed
         self.c0o = self.c0(self.L,)         # Outlet reference wave speed
 

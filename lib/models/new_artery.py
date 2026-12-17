@@ -14,15 +14,11 @@ from fenics import FiniteElement, FunctionSpace, Expression, Measure,          \
                    Function, split, TestFunction, Constant, DirichletBC,       \
                    derivative, grad, NonlinearVariationalProblem
 from numpy import pi, log, sqrt, ceil, exp
-from numpy import array, sum as npsum, diff as npdiff, sort, cumsum, append,   \
-                  interp
+from numpy import array, sum as npsum, diff as npdiff, sort
 from lib.etc.fem_solvers import lu as lu_parameters
 
 sol_dtype   = [ ('An', 'd'), ('Un', 'd') ]
 prop_dtype  = [ ('A0', 'd'), ('u0', 'd'), ('beta', 'd'), ('rho', 'd') ]
-
-vessel_keys = [ 'rmax', 'rmin', 'state', 'c', 'x0', 'kappa', 
-                'delta', 'a1', 'a2' ]
 
 
 #%% CLASS
@@ -42,54 +38,46 @@ class Artery:
         self.artery_id = ii
 
         # # SOLUTION PARAMETERS
-        self.dt     = sol['time_step']
-        self.plyodr = int( sol['polynomial_order'] )
+        self.dt     = sol['dt']
+        self.plyodr = int( sol['plyodr'] )
         self.theta  = sol['theta']
 
         # TODO working on adding a taylor-galerkin version (should be drop-in)
-        self._variational_form  = self.crank_nicholson_scheme
+        self._variational_form  = self._theta_scheme
 
         # # FLUID PARAMETERS
-        self.u0    = fluid['initial_velocity']      # [m/s], constant
-        self.gamma = fluid['profile_coefficient']   # [-]
-        self.rho   = fluid['fluid-density']         # [kg/m3]
-        self.pd    = fluid['diastole_pressure']     # [Pa]
-        mu         = fluid['fluid_viscosity']       # [Pa s]
+        self.u0    = fluid['u0']      # [m/s]
+        self.gamma = fluid['gamma']   # [-]
+        self.rho   = fluid['rho']     # [kg/m3]
+        self.pd    = fluid['pd']      # [Pa]
+        mu         = fluid['mu']      # [Pa s]
 
         # ? flow resistance coefficient
         self.Kr = 2*(self.gamma+2)*pi*mu/self.rho
 
         # * Vessel geometry
-        self.L  = vessel['length']              # [m] 
-        self.dx = float( sol['cell_length'] )   # [m]
+        self.L  = vessel['l']              # [m] 
+        self.dx = float( sol['dx'] )   # [m]
 
-        # ? storing the rest for later
-        # TODO maybe store all of them, check what else is in vessel
-
-        self.vessel = {}
-        for key, values in vessel.items():
-            if key not in vessel_keys:
-                continue
-
-            try:
-                self.vessel[key] = float(values[ii])
-
-            except ValueError:
-                self.vessel[key] = values[ii]
+        # ? storing the rest for later use
+        self.vessel = vessel
 
 
-    def initialise_solver(self, solver_parameters):
+# # #########################################################################
+# # Setup methods.
+# # #########################################################################
+# ? process:
+# define_space()
+# define_domain()
+# define_problem()
+# define_inflow_boundary()
+# define_outflow_boundary()
+# build_problem()
+
+
+    def define_space(self):
         '''
-        Creates solver objects and set methods.
-        '''
-
-        self.define_domain(self)
-        self.define_problem(self, solver_parameters)
-
-
-    def define_domain(self):
-        '''
-        Creates FEniCS FEM objects (mesh, elements, spaces) and defines expressions for reference states (area, beta, wave speed).
+        Creates FEniCS FEM objects (mesh, elements, spaces).
         '''
         
         # # FEM OBJECTS
@@ -107,21 +95,30 @@ class Artery:
         # ? Scaler space: pressure
         self.W = FunctionSpace(self.mesh, El)
 
+
+    def define_domain(self):
+        '''
+        Defines expressions for reference states (area, beta, wave speed).
+        '''
+
         # # REFERENCE STATE EXPRESSIONS
         state = 0 if self.vessel['state'] == 'healthy' else 1
         deg   = 3 if state == 1 else 4 
 
         # ? expressions for area
         # radius
-        g = Expression( 'state * h * -exp(-L/w*pow(x[0]-x0*L,4)) + 1', 
-            degree=deg,
-            state=state,
-            h=self.vessel['h'], 
-            w=self.vessel['w'], 
-            x0=self.vessel['x0'], 
-            L=self.L,
-            mpi_comm=self.comm
-        )
+        if state ==1:
+            g = Expression( 'state * h * -exp(-L/w*pow(x[0]-x0*L,4)) + 1', 
+                degree=deg,
+                state=state,
+                h=self.vessel['h'], 
+                w=self.vessel['w'], 
+                x0=self.vessel['x0'], 
+                L=self.L,
+                mpi_comm=self.comm
+            )
+        else:
+            g = Expression( '1', degree=0, mpi_comm=self.comm)
 
         r0 = Expression( 'Rp * pow(Rd/Rp, x[0]/L) * g', 
             degree=deg,
@@ -133,18 +130,32 @@ class Artery:
         )
 
         # derivative of radius
-        dg  = Expression( 'state * 4 * h * (L/w) * pow(x[0]-x0,3) * g', 
-            degree=deg,
-            state=state,
-            h=self.vessel['h'], 
-            w=self.vessel['w'], 
-            x0=self.vessel['x0'], 
-            L=self.L,
-            mpi_comm=self.comm
-        )
+        if state ==1:
+            dg = Expression(
+                '4.0 * state * h * (L/w) * pow(x[0]-x0*L,3) * exp(-(L/w)*pow(x[0]-x0*L,4))',
+                degree=deg,
+                state=state,
+                h=self.vessel['h'],
+                w=self.vessel['w'],
+                x0=self.vessel['x0'],
+                L=self.L,
+                mpi_comm=self.comm
+            )
+        else:
+            dg = Expression( '0', degree=0, mpi_comm=self.comm)
 
-        dr0 = Expression( '', 
-            mpi_comm=self.comm                      # TODO STUFF HERE
+        # derivative of radius
+        logRdRp = log(self.vessel['rd'] / self.vessel['rp'])
+        dr0 = Expression(
+            'Rp * pow(Rd/Rp, x[0]/L) * (g * logRdRp/L + dg)',
+            degree=deg,
+            Rp=self.vessel['rp'],
+            Rd=self.vessel['rd'],
+            L=self.L,
+            logRdRp=logRdRp,
+            g=g,
+            dg=dg,
+            mpi_comm=self.comm
         )
 
         # area
@@ -169,11 +180,14 @@ class Artery:
         self.beta = Eh*pow(pi,0.5)/(1-nu**2)
 
         # constants in beta functions
-        kappa = self.vessel['kappa'] # multiplier for beta
-                                     # coef. inside stenotic region
-        a1 = self.vessel['a1']       # start of region
-        a2 = self.vessel['a2']       # end of region
-        delta = self.vessel['delta'] # half length for transition window
+        if state == 1:
+            kappa = self.vessel['kappa'] # multiplier for beta
+                                        # coef. inside stenotic region
+            a1 = self.vessel['a1']       # start of region
+            a2 = self.vessel['a2']       # end of region
+            delta = self.vessel['delta'] # half length for transition window
+        else:
+            kappa, a1, a2, delta = 1, 1, 1, 1
 
         # c1 piece-wise polynomial for beta(x)
         # constant in x for healthy vessels
@@ -207,16 +221,8 @@ class Artery:
             mpi_comm=self.comm
         )
 
-        # * reference parameters at the boundaries
-        self.A0i = self.A0(0,)              # Inlet reference area
-        self.A0o = self.A0(self.L,)         # Outlet reference area
-        self.beta0i = self.beta0(0,)        # Inlet reference beta
-        self.beta0o = self.beta0(self.L,)   # Outlet reference beta
-        self.c0i = self.c0(0,)              # Inlet reference wave speed
-        self.c0o = self.c0(self.L,)         # Outlet reference wave speed
 
-
-    def define_problem(self, solver_parameters=lu_parameters):
+    def define_problem(self):
         '''
         Creates FEniCS FEM functions for area (A) and velocity (u), the corresponding test-functions, and the variational form with boundary conditions, Jacobian, and solver object attribute (used to solve). 
         '''
@@ -253,32 +259,63 @@ class Artery:
         # # VARIATIONAL EQUATION            
         self.vp = self._variational_form(dx, A, u, An, un, psi_a, psi_u)
 
-        # # BOUNDARY CONDITIONS
+
+    def define_inflow_boundary(self, type:str):
+
         def inlet_bdry(x, on_boundary):
             return on_boundary and near(x[0], 0, 1e-14)
+
+
+        if type == 'area':
+            self.inlet = Constant(self.A0i) # initial area
+            self._bc_outlet = DirichletBC(
+                self.V.sub(0), self.inlet, inlet_bdry
+            )
+
+        elif type == 'velocity':
+            self.inlet = Constant(self.u0) # initial flow
+            self._bc_inlet = DirichletBC(
+                self.V.sub(1), self.inlet, inlet_bdry
+            )
+
+        else:
+            raise ValueError('type options: area, velocity')
+        
+
+    def define_outflow_boundary(self, type:str):
 
         def outlet_bdry(x, on_boundary):
             return on_boundary and near(x[0], self.L, 1e-14)
 
-        # ? Proximal condition
-        self.inlet = Constant(self.u0)
-        bc_inlet   = DirichletBC(self.V.sub(1), self.inlet, inlet_bdry)
 
-        # ? Distal condition
-        if self.is_terminal and ( self.outflow_model == 'reflective' ):
-            # ? velocity-defined boundary.
-            self.outlet = Constant(self.u0)
-            bc_outlet   = DirichletBC(self.V.sub(1), self.outlet, outlet_bdry)
+        if type == 'area':
+            self.outlet = Constant(self.A0o) # initial area
+            self._bc_outlet = DirichletBC(
+                self.V.sub(0), self.outlet, outlet_bdry
+            )
+
+        elif type == 'velocity':
+            self.outlet = Constant(self.u0) # initial flow
+            self._bc_outlet = DirichletBC(
+                self.V.sub(1), self.outlet, outlet_bdry
+            )
 
         else:
-            # ? outflow is a wk model or junction.  
-            # ? area-defined boundary.
-            self.outlet = Constant(self.A0o)
-            bc_outlet   = DirichletBC(self.V.sub(0), self.outlet, outlet_bdry)
+            raise ValueError('type options: area, velocity')
 
-        self.bcs = [bc_inlet, bc_outlet]
 
-        # # BUILD SOLVER
+    def build_problem(self, solver_parameters=lu_parameters):
+
+        # boundary conditions
+        if not getattr(self, '_bc_inlet'):
+            raise ValueError('Inlet boundary not defined.')
+        
+        if not getattr(self, '_bc_outlet'):
+            raise ValueError('Outlet boundary not defined.')
+
+        self.bcs = [self._bc_inlet, self._bc_outlet]
+
+        # problem
         Jacobian = derivative(self.vp, self.U)
         problem  = NonlinearVariationalProblem(
             self.vp, 
@@ -291,7 +328,7 @@ class Artery:
 
 
 # # #########################################################################
-# # Steady state methods.
+# # Initialisation methods.
 # # #########################################################################
 
 
@@ -339,7 +376,7 @@ class Artery:
 
 
 # # #########################################################################
-# # Transient solver methods
+# # Transient solver methods.
 # # #########################################################################
 
 
@@ -357,10 +394,10 @@ class Artery:
         self.Un.assign(self.U)
 
 
-    def crank_nicholson_scheme(self, dx, A, u, An, un, psi_a, psi_u):
-        """
-        Variational form using a Crank-Nicholson time scheme.
-        """
+    def _theta_scheme(self, dx, A, u, An, un, psi_a, psi_u):
+        '''
+        Variational form using a Theta time scheme.
+        '''
         
         # Area Equation
         AF = A*psi_a*dx     \

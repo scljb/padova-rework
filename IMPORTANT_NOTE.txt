@@ -4,10 +4,44 @@ IT ALREADY SEES A "FILTERED" VIEW OF THE PRESSURE PURTURBATION UPREAM.
 
 THROUGH THE RCR. I USE Q_OUT TO PRODUCE TENSION/SHEAR.
 
-WHILE Q_IN CAN BE PERIODIC; Q_OUT SHOULD BE FAIRLY STEADY.
+WHILE Q_IN CAN BE TRANSIENT/PERIODIC; Q_OUT SHOULD BE FAIRLY STEADY.
+
+##############################
+
+initialisation:
+
+* solve mean flow state using a basic (?) A0 (zero (transmural/diastolic?) pressure) to produce resting state.
+
+* scale the fractals by the change in A derived from the mean flow state
+
+* would need to iterate to get a rest state scaling.
+
+##############################
+
+
+VERY IMPORTANT BELOW!
 
 
 
+in thesis! !!!!!!!!!!!!!!!!!!!!!!!!!!!
+
+mention dumas's paper as a potential future project, if a more detailed experiment could be done. 
+
+they optimise for wave speed, reference area, and reflection coefficient. 
+
+for this multiple arteries must have measures. they used echo-tracking?
+
+since they have cross-section and velocity profiles from experiments for 3 of 7 arteries. 
+
+they fixed the radii they got from data, they fit the rest to get the flows correct in the arteries that have been measured
+
+the best we have is a femoral artery reading and relative oxygen dynamics. 
+
+
+
+
+
+##############################
 
 test without the HP steady state solver for arteries.
 use reference state resistance complaince

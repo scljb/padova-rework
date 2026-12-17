@@ -66,9 +66,7 @@ def inflow_rate(artery, Qin, tol=1e-10, max_iter=50):
     raise RuntimeError(f"No convergence: Qin={Qin}, AR={AR}, uR={uR}, R={R:.3e}")
 
 
-def inflow_rate_adaptive(
-        artery, Qin, tol=1e-12, max_iter=1000,
-    ):
+def newton_inflow_1(artery, Qin, tol=1e-12, max_iter=1000):
     """
     Approach to employ a flow condition based on Alastruey, et al. (2012).
 
@@ -105,6 +103,62 @@ def inflow_rate_adaptive(
             raise RuntimeError(
                 f'Newton step gave negative area.'
             )
+
+
+    raise RuntimeError(f'Proximal Conditions: Newton loop did not converge.')
+
+
+def newton_inflow_2(artery, Qin, tol=1e-12, max_iter=1000):
+    """
+    Approach to employ a flow condition based on Alastruey, et al. (2012).
+
+    Compute the unique state (As, Us) where Qin=As*Us and Wb(As,Us)=Wb(Ar,Ur).
+    """
+
+    # # CURRENT CONDITIONS
+    Ar, Ur = artery.Un(0,)
+    As = Ar                         # initial guess for area
+
+    # ? constants
+    # c0 = artery.c0(0,)
+    # u0 = artery.u0
+    k  = pow(artery.beta / 2 / artery.rho / artery.A0i, 0.5)
+    W2 = Ur - 4 * pow(Ar, 0.25) * k
+
+    # # SAFE-GUARDED NEWTON STEPPING
+    for _ in range(max_iter):
+        cAs  = pow(As, 0.25) * k
+        dcdA = 0.25 * pow(As, -0.75) * k
+        Us   = W2 + 4.0 * cAs
+
+        R = Qin - As * Us
+        if abs(R) < tol:
+            return As, Us, Ur
+
+        # Note: R(As) = Qin - As*Us, 
+        # so -dR/dAs = Us + As*(dUs/dAs) = Us + 4*As*dcdA = Us + cAs
+        neg_dRdA = Us + cAs  
+        # Simplifies algebraically since 4 * As * (0.25 * As^-0.75 * k) = cAs!
+        if neg_dRdA <= 0.0:
+
+            print("Qin:", Qin)
+            print("A_star:", As)
+            print("u_star:", Us)
+            print("c_star:", cAs)
+            print("u_star + c_star:", Us + cAs)
+            print("neg_dRdA:", neg_dRdA)
+
+
+
+            raise RuntimeError("Sonic/supercritical state encountered at inlet (Us + c <= 0).")
+
+        dA = R / neg_dRdA
+
+        # Prevent negative or >50% area drop in a single Newton step
+        if As + dA <= 0.5 * As:
+            As *= 0.5
+        else:
+            As += dA
 
 
     raise RuntimeError(f'Proximal Conditions: Newton loop did not converge.')
@@ -348,6 +402,8 @@ def splitting(a1, a2, a3, ids=None, _cache={}):
 # # ############################################################################
 # # STABILITY CHECK FOR ARTERY MODEL
 # # ############################################################################
+
+
 def _vertex_coefficients(artery):
     """beta(x), A0(x) at mesh vertices, computed once and cached."""
 
@@ -400,6 +456,15 @@ def check_stability(idx, artery, dt, disp=False, u_limit=12.0):
         )
     
     if umax > u_limit:
+        print(f"\nWARNING: velocity limit exceeded")
+        print(f"Vertex: {ku}/{n}")
+        print(f"A/A0: {A[ku] / A0_v[ku]:.6f}")
+        print(f"U: {U[ku]:.6f}")
+        print(f"c: {c[ku]:.6f}")
+        print(f"U+c: {U[ku] + c[ku]:.6f}")
+        print(f"U-c: {U[ku] - c[ku]:.6f}")
+
+
         raise RuntimeError(
             f'Artery {idx}: |U|={umax:.2f} m/s at vertex {ku}/{n} exceeds {u_limit}'
         )

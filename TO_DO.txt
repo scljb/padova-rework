@@ -1,0 +1,10 @@
+
+
+TODO
+
+
+* check boileau's flow in a single vessel
+
+* check boileau's flow in junction with reflection boundaries
+
+* check single vessel with tone regulation with diastole pressure

@@ -9,17 +9,16 @@ Cass housing methods for generating an arterial network.
 
 # * EXTERNAL LIBRARIES
 from os     import makedirs
-from numpy  import sqrt
-from sys    import exit
 from mpi4py.MPI import MAX
 
 # * INTERNAL LIBRARIES
-from lib.solvers.base_solver import BaseSolver
-from lib.models.artery  import Artery
-from lib.etc            import fem_solvers as fems
-from lib.etc.artery_utillities import inflow_rate_adaptive as root_solver,  \
-                                      splitting as junction_solve,          \
-                                      check_stability
+from lib.solvers.base_solver     import BaseSolver
+from lib.models.artery           import Artery
+from lib.etc                     import fem_solvers as fems
+
+from lib.etc.artery_inlet_brentq import newton_inflow_2 as root_solver
+from lib.etc.artery_utillities   import splitting as junction_solve
+from lib.etc.artery_utillities   import check_stability
 
 
 #%% CLASS
@@ -323,15 +322,13 @@ class ArterialNetwork(BaseSolver):
 
             pbar.set_postfix(t=self._postfix())
 
-            # # UPDATE ROOT CONDITION
+            # # UPDATE ROOT, JUNCTION, & TERMINAL CONDITIONS
             self.update_root_condition(step)
+            self.update_junction_condition()
+            self.update_terminal_condition(step)
 
             # # SOLVE ARTERIAL NETWORK
             self.step(step, write=True)
-
-            # # UPDATE JUNCTION & TERMINAL CONDITIONS
-            self.update_junction_condition()
-            self.update_terminal_condition(step)
 
 
     def step(self, step, write=False):
@@ -377,17 +374,14 @@ class ArterialNetwork(BaseSolver):
 
         for ii in self.local_roots:
 
-            # ? compute current value
-            Qin = self.rc.compute_value(self.t)
+            # ? compute new value
+            Qin = self.rc.compute_value(self.t + self.dt)
 
             # ? call newton-raphson solver to compute A and U for given Qin
             As0, Us0, Ur = root_solver(self.arteries[ii], Qin)
 
-            # ? calculate velocity of ghost node
-            Ul = 2*Us0 - Ur     
-
             # ? apply condition
-            self.arteries[ii].inlet.assign(Ul) # area is assumed zero-gradient
+            self.arteries[ii].inlet.assign(Us0)
 
 
     def update_junction_condition(self):
@@ -451,30 +445,10 @@ class ArterialNetwork(BaseSolver):
         )
         p_sol, *d_sol = solution
 
-        # ! TESTS
-        # DEBUG: compare solved boundary state with what is actually applied/assumed
-        if getattr(self, 'debug_junction', False):
-            pa = self.arteries[pid]
-            Un = pa.probe_spatial_solutions(L - pdx) # interior state (same as `parent` input)
-            An_p, Un_p = Un['An'], Un['Un']
-            print(f"t={self.t:.5f} J{pid}: parent star A={p_sol[0]:.4e} u={p_sol[1]:+.4f} | "
-                f"interior A={An_p:.4e} u={Un_p:+.4f}")
-            for did, sol in zip(dids, d_sol):
-                if sol is not None:
-                    print(f"        d{did}: star A={sol[0]:.4e} u={sol[1]:+.4f}")
-        # ! TESTS
-
         # # APPLY SOLUTIONS
         # ? apply area solution to parent
-        # compute ghost point area
-        Un = self.arteries[pid].probe_spatial_solutions(L - pdx)
-        Al, ul = Un['An'], Un['Un']
-
-        # area boundary
         A_sol = p_sol[0]
-        Ar = pow(2*pow(A_sol,0.25) - pow(Al,0.25),4)
-        # apply
-        self.arteries[pid].outlet.assign(Ar) #p_sol[0]
+        self.arteries[pid].outlet.assign(A_sol) #p_sol[0]
 
 
         # ? velocity solutions to daughter(s). zip truncates to len(dids), so a
@@ -503,15 +477,7 @@ class ArterialNetwork(BaseSolver):
 
     def junction_daughter_apply(self, did, p_rank):
         vel = self.comm.recv(source=p_rank, tag=did)
-
-        # compute ghost point velocity
-        Un = self.arteries[did].probe_spatial_solutions(
-            self.arteries[did].dx
-        )
-        Ar, ur = Un['An'], Un['Un']
-        ul = 2*vel - ur
-
-        self.arteries[did].inlet.assign(ul) #vel
+        self.arteries[did].inlet.assign(vel)
 
 
     def update_terminal_condition(self, step):
@@ -534,7 +500,7 @@ class ArterialNetwork(BaseSolver):
             # forward propagating wave
             Wf = Ul - artery.u0 + 4 * ( c - artery.c0o )
 
-            # Compute ghost node velocity
+            # Compute boundary velocity
             Ur = Wf * ( 1 - artery.Rt ) - Ul
 
             # ? apply condition
@@ -555,6 +521,8 @@ class ArterialNetwork(BaseSolver):
         # ! Needs further testing. the application of the result seems to break this method. if i could apply the boundary conditions though the characteristics, this may work better. or maybe dampen the step between the previous solution and the applied condition.
         # ! or, more likely, compute a more appropriate A/U after the junction solve using characteristics (linear extrapolation?) 
         '''
+
+        from numpy import sqrt
 
         if is_parent:
             xb = artery.L

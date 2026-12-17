@@ -84,11 +84,6 @@ class ArterialNetworkWK(ArterialNetwork):
     def initialise_solver(self, called=False):
         ''' Initialise to a zero-flow state. '''
 
-        if self.rank == 0:
-            self.rc.plot(t_start=0, t_end=self.tend, show_mean=True)
-
-        # exit()
-
         # # Set zero-flow state in each artery
         for ii in self.local_arteries:
             self.arteries[ii].set_zero_flow_state()
@@ -151,10 +146,10 @@ class ArterialNetworkWK(ArterialNetwork):
             )
 
             # ? calculate area of 'ghost node'
-            Ar = pow(2*pow(As,0.25) - pow(Al,0.25),4)
+            # Ar = pow(2*pow(As,0.25) - pow(Al,0.25),4)
 
             # ? apply condition (velocity is assumed zero-gradient)
-            artery.outlet.assign(Ar)
+            artery.outlet.assign(As)
 
             # # UPDATE WINDKESSEL MODEL (USING BOUNDARY AREA SOLUTION)
             P_As = pd + ( beta/A0 ) * ( pow(As,0.5) - pow(A0,0.5) )
