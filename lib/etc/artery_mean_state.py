@@ -1,12 +1,21 @@
+from mpi4py.MPI import MAX
+
 # # #########################################################################
 # # Mean-flow state.
 # # #########################################################################
 
 
 def initialise_mean_flow_state(self):
+    '''
+    Initialises to a mean-flow state using HP law uses the mean inflow.
+
+    Terminal resistances are computed as R_term = R_1 + R_2. Solves HP law in the arterial network. The new terminal pressures are used to initialise the coupled Windkessel models.
+
+    The mean-state is then set in each artery using the tube-law.   
+    '''
 
     # # Compute root artery flow
-    Qroot = self.rc.compute_mean_value(t_start=0, t_end=self.rc.delta[0])
+    Qroot = self.rc.compute_mean_value(t_start=0, t_end=self.tend)
     
     # # Compute resistance and pressure out for each windkessel
     R_term, P_term = {}, {}
@@ -15,7 +24,7 @@ def initialise_mean_flow_state(self):
         P_term[ii] = wk.pout
 
     # # Compute flow, pressure in-to, and pressure out-of each artery
-    Q, P_in, P_out  = HP_artery_solve(Qroot, R_term, P_term)
+    Q, P_in, P_out  = hp_network(self, Qroot, R_term, P_term)
 
     # # Solve steady state in each windkessels
     for ii, wk in self.wk_models.items():
@@ -27,14 +36,14 @@ def initialise_mean_flow_state(self):
         self.arteries[idx].set_steady_state(P_out[idx], Q[idx])
 
 
-def HP_artery_solve(self, Qroot, R_term, pout):
+def hp_network(self, Qroot, R_term, pout):
     '''
     R_term, pout : {terminal id: value} for LOCAL terminals.
     Returns full dicts Q, P_in, P_out.
     '''
-    Ra     = _arterial_resistances()
-    R_term = _gather_dict(R_term)
-    pout   = _gather_dict(pout)
+    Ra     = _arterial_resistances(self)
+    R_term = _gather_dict(self, R_term)
+    pout   = _gather_dict(self, pout)
 
     # resistance and pressure
     Req, Peq       = {}, {}
@@ -87,6 +96,11 @@ def HP_artery_solve(self, Qroot, R_term, pout):
     return Q, P_in, P_out
 
 
+# # #########################################################################
+# # Helper methods.
+# # #########################################################################
+
+
 def _gather_dict(self, local):
     '''
     Merge per-rank dicts into one full dict, available on every rank.
@@ -124,6 +138,6 @@ def _arterial_resistances(self):
             a: self.arteries[a].resistance()
             for a in self.local_arteries
         }
-        self._Ra = self._gather_dict(local)
+        self._Ra = _gather_dict(self, local)
 
     return self._Ra

@@ -81,41 +81,37 @@ class ArterialNetworkWK(ArterialNetwork):
             )
 
 
+# # #########################################################################
+# # Initialisation.
+# # #########################################################################
+
+
     def initialise_solver(self, called=False):
-        ''' Initialise to a zero-flow state. '''
 
-        # # Set zero-flow state in each artery
-        for ii in self.local_arteries:
-            self.arteries[ii].set_zero_flow_state()
+        # from lib.etc.artery_zero_state import initialise_zero_flow_state
+        # initialise_zero_flow_state(self)
 
-        # # Steady state solve of each Windkessel
-        for ii in self.local_terminals:
-            artery = self.arteries[ii]
-            wk     = self.wk_models[ii]
+        from lib.etc.artery_zero_state import initialise_zero_flow_diastole_state
+        initialise_zero_flow_diastole_state(self)
 
-            # artery properties
-            L    = artery.L
-            A0   = artery.A0(L,)
-            beta = artery.beta0(L,)
-            pd   = artery.pd
-            Un   = artery.probe_spatial_solutions(L)
-            An   = Un['An']
-
-            # compute boundary pressure at arterial outlet
-            P_As = pd + ( beta/A0 ) * ( pow(An,0.5) - pow(A0,0.5) )
-
-            # set inflow pressure, solve steady state
-            wk.update_root_pressure(P_As)
-            wk.steady_state_solve()
-
+        # from lib.etc.artery_mean_state import initialise_mean_flow_state
+        # initialise_mean_flow_state(self)
 
         # # Write initial solution as t=0
         if not called:
             self.m_attrs = self.get_model_dict(a=self)
             self.io.write_solutions(-1, 0, **self.m_attrs)
+
+
+# # #########################################################################
+# # Boundary conditions.
+# # #########################################################################
         
 
     def update_terminal_condition(self, step):
+        ''' 
+        Computes new boundary area from previous solution and Windkessel state. 
+        '''
 
         for ii in self.local_terminals:
 
@@ -144,9 +140,6 @@ class ArterialNetworkWK(ArterialNetwork):
                 maxiter=100,
                 args=(Al,Ul,A0,rho,beta,r1,pd,pc)
             )
-
-            # ? calculate area of 'ghost node'
-            # Ar = pow(2*pow(As,0.25) - pow(Al,0.25),4)
 
             # ? apply condition (velocity is assumed zero-gradient)
             artery.outlet.assign(As)

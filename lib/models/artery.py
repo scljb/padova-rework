@@ -229,25 +229,32 @@ class Artery:
             
         else: 
             raise ValueError(f'\'{self.vessel['state']}\' is not a supported artery state.')
+
         
-        # ? reference area
+        # ? reference area at diastole
         self.A0  = Expression(
-            'pi * pow(r0, 2)', degree=deg, r0=r0, mpi_comm=self.comm
+            'pi * pow(r0, 2)', 
+            degree=deg, r0=r0, 
+            mpi_comm=self.comm
         )
         self.dA0 = Expression(
-            '2*pi*r0*dr0', degree=deg, r0=r0, dr0=dr0, mpi_comm=self.comm
+            '2*pi*r0*dr0', 
+            degree=deg, r0=r0, dr0=dr0, 
+            mpi_comm=self.comm
         )
 
 
         # # INITIAL WAVE SPEED
         self.c0 = Expression(
             'pow( beta / 2 / rho, 0.5 ) / pow( A0, 0.25 )',
-            degree=deg,
-            beta=self.beta0,
-            rho=self.rho,
-            A0=self.A0, 
+            degree=deg, beta=self.beta0, rho=self.rho, A0=self.A0, 
             mpi_comm=self.comm
         )
+
+        # import matplotlib.pyplot as plt
+        # from fenics import plot
+        # plot(self.beta0, mesh=self.mesh)
+        # plt.show() 
         
         # # INITIAL BOUNDARY STATES
         self.A0i = self.A0(0,)              # Inlet reference area
@@ -444,18 +451,10 @@ class Artery:
         self.pn.assign(
             Expression(
                 'p0 + ( beta / Ai ) * ( sqrt(A) - sqrt(Ai) )',
-                degree=2, p0=self.pd, beta=self.beta, A=self.Un.sub(0), Ai=self.A0
+                degree=2, p0=self.pd, beta=self.beta0, A=self.Un.sub(0), Ai=self.A0
             )
         )
-
-
-    def evaluate_pressure_at_x(self, x):
-        '''
-        Evaluates the pressure at a specified location, x=[0,1], using the tube law.
-        '''
-
-        return self.pd + ( self.beta0p(x,) / self.A0p(x,) ) * (sqrt(self.Un(x,)[0]) - sqrt(self.A0p(x,)))
-
+        
 
     def probe_spatial_solutions(self, x):
         '''
@@ -550,10 +549,22 @@ class Artery:
             P      = P_out + Q * R_to_L
 
             # inverted tube law 
-            A      = (sqrt(A0) + (P - self.pd) * A0 / b0) ** 2
+            A = (sqrt(A0) + (P - self.pd) * A0 / b0) ** 2
+
 
         # compute velocity from flow and area
         U = Q / A
+
+        # at the end of set_steady_state, for the AortaMid node
+        Pmid = self.pd + b0/A0*(sqrt(A) - sqrt(A0))
+        print(self.artery_id, P_out, P[0], Pmid[len(A)//2], A0[0], A[len(A)//2])
+
+        # ! consistency: tube law should reproduce the HP pressure
+        from numpy import allclose
+        P_tl = self.pd + (b0 / A0) * (sqrt(A) - sqrt(A0))
+        assert allclose(P_tl[-1], P_out, rtol=1e-6)
+        assert allclose(A * U, Q)
+        # ! testing ^
 
         # # Assign A/u onto mixed scaler space
         # coordinates of dofs in W scaler space
@@ -606,6 +617,13 @@ class Artery:
             mpi_comm=self.comm
         )
 
+        # print('ID', self.artery_id)
+        # print('A_0', self.A0(self.L/2,))
+        # print('r_0', ( self.A0(self.L/2,) / pi )**0.5 )
+        # print('A_i', Ai(self.L/2,))
+        # print('r_i', ( Ai(self.L/2,) / pi )**0.5 )
+        # print('beta', self.beta0(self.L/2,))
+
         ui = Expression(
             '0', 
             degree=2,
@@ -628,6 +646,7 @@ class Artery:
         """
         Variational form using a Theta / Crank-Nicholson time scheme with SUPG stabilization.
         """
+
         # # Helper expressions for spatial operators at a given state (A_s, u_s)
         c2 = self.beta0 / (2.0 * self.rho * self.A0)
         alpha = (self.gamma + 2.0) / (self.gamma + 1.0)

@@ -108,6 +108,14 @@ class Windkessel:
         return [dpcap]
 
 
+    def total_resistance(self):
+        '''
+        Total resistance from the root pressure to pout [Pa s/m^3].
+        R1 (near, pre-capacitor) + R2 (far, post-capacitor).
+        '''
+        return self.R1 + self.R2
+
+
     @property
     def R2(self):
         return self._R2

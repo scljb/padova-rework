@@ -1,0 +1,379 @@
+import numpy as np
+from scipy.integrate import solve_ivp
+from scipy.optimize import root, brentq
+from scipy.special import expit
+
+
+class SpronckRegulation:
+    '''
+    Single dilating arteriolar segment (Spronck et al. 2012, AJP Heart 303:H1143)
+    inside the terminal chain
+
+        P_in --[R_near]--[ Ra/2 | node (P_a, radius r) | Ra/2 ]--[R_cap]-- P_out
+
+    State vector: y = [r, theta]
+        r      arteriolar radius [cm]
+        theta  smooth muscle activation in [0, 1]  (theta = (1 + M_s) / 2)
+
+    Units follow the paper: mmHg, cm, s (flow in cm^3/s, resistance in
+    mmHg.s/cm^3, tension in mmHg.cm). Convert at the interface with the 1D
+    solver if that works in SI.
+
+    The radius ODE is the general form of the paper's Eq. A4 (see the LaTeX
+    document, Eq. 'Agen'): the wall viscosity makes r_dot implicit in P_a, so
+    it is solved for in closed form, not by an algebraic loop.
+    '''
+
+    # Defaults from Spronck et al. 2012, Table 1 (check against the paper).
+    DEFAULTS = dict(
+        mu        = 3.0e-5,   # blood viscosity [mmHg.s]   (CHECK: Table 1 value was garbled)
+        r0        = 0.0075,   # unstressed radius [cm]
+        h0        = 0.0025,   # unstressed wall thickness [cm]
+        sigma_e0  = 11.19,    # elastic stress parameter [mmHg]
+        K_sigma   = 4.5,      # elastic stress exponent [-]
+        sigma_c   = 41.32,    # elastic stress parameter [mmHg]   (CHECK Eq. 5)
+        T_max0    = 1.50,     # basal peak muscle tension [mmHg.cm]
+        r_m       = 0.0128,   # radius of maximal muscle force [cm]
+        r_t       = 0.0174,   # muscle tension curve width parameter [cm]
+        n_m       = 1.75,     # muscle tension curve exponent [-]
+        eta       = 47.8,     # wall viscosity [mmHg.s]
+        T_myo_s   = 0.3,      # myogenic normalisation tension [mmHg.cm]
+        # regulation (single lumped activation ODE)
+        G_myo     = 3.5,      # myogenic gain (>0: higher tension -> constrict)
+        G_shear   = -2.5,     # shear gain (<0: higher shear -> dilate)
+        G_meta    = 0.0,      # metabolic gain
+        x_initial = 0.0,      # baseline offset on the summed stimulus
+        tau_theta = 10.0,     # activation time constant [s]
+    )
+
+    def __init__(self, r_near, r_cap, length, p_external=10.0, **kwargs):
+        '''
+        r_near     : R_near = Z0 of the 1D outlet [mmHg.s/cm^3]
+        r_cap      : fixed capillary resistance [mmHg.s/cm^3]
+        length     : effective segment length [cm]; sets the volume constant
+                     K_V = pi * length (V = K_V r^2). K_R (resistance constant,
+                     R_a = K_R / r^4) is set by calibrate_baseline().
+        p_external : extravascular pressure [mmHg]
+        kwargs     : override any key of DEFAULTS
+        '''
+        for key, val in self.DEFAULTS.items():
+            setattr(self, key, kwargs.pop(key, val))
+        if kwargs:
+            raise TypeError(f'unknown parameters: {list(kwargs)}')
+
+        self.r_near = r_near
+        self.r_cap  = r_cap
+        self.length = length
+        self.K_V    = np.pi * length
+        # default K_R from Poiseuille with the given length; usually overridden
+        self.K_R    = 8.0 * self.mu * length / np.pi
+
+        # boundary / input values
+        self.pin    = 0.0
+        self.pout   = 0.0
+        self.p_ext  = p_external
+        self.a_meta = 0.0          # metabolic activation (from the muscle model)
+
+        # baseline references for the stimuli (set by calibrate_baseline)
+        self.T_myo0  = 0.0
+        self.K_shear = 1.0
+
+        # state
+        self.r     = self.r_m
+        self.theta = 0.5
+        self.t     = 0.0
+
+    # # #########################################################################
+    # # Calibration.
+    # # #########################################################################
+
+    def calibrate_baseline(self, p_in, p_out, q_baseline, r_baseline=None):
+        '''
+        Set K_R, T_myo0, K_shear and x_initial so that the given baseline
+        pressures, flow and radius are an exact steady state with all
+        stimuli zero. Sets the state to that baseline and returns r_baseline.
+
+        r_baseline : baseline radius [cm]. If None, the radius is found at
+                     M_s = 0 (theta = 0.5) as in the paper; with some parameter
+                     sets no such radius exists, in which case pass r_baseline
+                     and the tone offset is absorbed by x_initial (the paper's
+                     steady-state correction parameter).
+        '''
+        self.pin, self.pout = p_in, p_out
+
+        R_total = (p_in - p_out) / q_baseline
+        R_a     = R_total - self.r_near - self.r_cap
+        if R_a <= 0.0:
+            raise ValueError('r_near + r_cap exceed the total baseline resistance')
+
+        # wall-node pressure at baseline flow
+        P_a = p_out + q_baseline * (0.5 * R_a + self.r_cap)
+
+        if r_baseline is None:
+            # radius at M_s = 0 from Laplace's law: P_a r = S(r, theta = 0.5)
+            f  = lambda r: P_a * r - self._compute_static_tension(r, 0.5)
+            rs = np.linspace(1.0001 * self.r0, 6.0 * self.r0, 600)
+            fs = np.array([f(r) for r in rs])
+            idx = np.where(np.sign(fs[:-1]) != np.sign(fs[1:]))[0]
+            if len(idx) == 0:
+                raise ValueError('no baseline radius at M_s = 0 for this P_a '
+                                 f'({P_a:.1f} mmHg); pass r_baseline')
+            r_b, theta_b = brentq(f, rs[idx[0]], rs[idx[0] + 1]), 0.5
+        else:
+            # tone needed at r_baseline: P_a r = T_e + 2 T_max0 theta g(r) + T_ext
+            r_b    = r_baseline
+            needed = (P_a * r_b - self._compute_elastic_tension(r_b)
+                      - self._compute_external_tension(r_b))
+            theta_b = needed / self._compute_muscular_tension(r_b, 1.0)
+            if not 0.0 < theta_b < 1.0:
+                raise ValueError(f'baseline radius needs activation theta = {theta_b:.3f} '
+                                 'outside (0, 1); choose another r_baseline')
+
+        self.K_R       = R_a * r_b**4
+        self.T_myo0    = self._compute_elastic_tension(r_b) + self._compute_muscular_tension(r_b, theta_b)
+        self.K_shear   = r_b**3 / q_baseline
+        # theta_inf = expit(2 x_initial) = theta_b when all activations are zero
+        self.x_initial = 0.5 * np.log(theta_b / (1.0 - theta_b))
+
+        self.r, self.theta, self.t = r_b, theta_b, 0.0
+        return r_b
+
+    # # #########################################################################
+    # # Steady state methods.
+    # # #########################################################################
+
+    def steady_state_solve(self, r_guess=None, theta_guess=None, t_max=1.0e3):
+        '''
+        Solves the steady state (r_dot = 0, theta_dot = 0) for the set boundary
+        conditions and stores it in self.r, self.theta. Uses a root-finder from
+        the current state (or the guesses); if that fails, integrates in pseudo
+        time until the rates are negligible. The myogenic positive feedback can
+        give several equilibria, so try different guesses to check uniqueness.
+        '''
+        r0_  = self.r     if r_guess     is None else r_guess
+        th0_ = self.theta if theta_guess is None else theta_guess
+        scale = self.tau_theta
+
+        def resid(y):
+            d = self._rates(0.0, y)
+            return np.array([d[0] * scale / self.r0, d[1] * scale])
+
+        sol = root(resid, [r0_, th0_], method='hybr', tol=1e-12)
+        ok  = sol.success and sol.x[0] > 0.0 and 0.0 <= sol.x[1] <= 1.0
+
+        if not ok:                        # fall back to pseudo-time relaxation
+            sol_t = solve_ivp(self._rates, (0.0, t_max), [r0_, th0_],
+                              method='Radau', rtol=1e-8, atol=[1e-10, 1e-10])
+            y = sol_t.y[:, -1]
+            if np.max(np.abs(resid(y))) > 1e-6:
+                raise RuntimeError('steady state not reached (no equilibrium or limit cycle?)')
+        else:
+            y = sol.x
+
+        self.r, self.theta = float(y[0]), float(y[1])
+        return self.r, self.theta
+
+    # # #########################################################################
+    # # Transient methods.
+    # # #########################################################################
+
+    def solve(self, dt):
+        '''
+        Advances the state by dt with the boundary values held constant over
+        the step (update them between calls).
+        '''
+        sol = solve_ivp(
+            self._rates, (0.0, dt), [self.r, self.theta],
+            method='Radau', rtol=1e-6, atol=[1e-9, 1e-9],
+        )
+        if not sol.success:
+            raise RuntimeError(f'solve_ivp failed: {sol.message}')
+
+        self.r, self.theta = float(sol.y[0, -1]), float(sol.y[1, -1])
+        self.t += dt
+
+    # # #########################################################################
+    # # Boundary update methods.
+    # # #########################################################################
+    # ? for applying an inflow or outflow pressure value
+
+    def update_inflow_pressure(self, pressure):
+        self.pin = pressure
+
+    def update_outflow_pressure(self, pressure):
+        self.pout = pressure
+
+    def update_external_pressure(self, pressure):
+        self.p_ext = pressure
+
+    def update_metabolic_signal(self, a_meta):
+        '''Metabolic activation A_meta (from the muscle model), weighted by G_meta.'''
+        self.a_meta = a_meta
+
+    # # #########################################################################
+    # # Outputs (for coupling to the 1D outlet).
+    # # #########################################################################
+
+    def get_inlet_resistance(self, r=None):
+        '''R_1 = R_near + R_a/2: resistance between the 1D outlet and the wall node.'''
+        r = self.r if r is None else r
+        return self.r_near + 0.5 * self._compute_resistance(r)
+
+    def get_node_pressure(self, r=None, theta=None):
+        '''P_a (the p_C of the 1D boundary residual), including the viscous term.'''
+        r     = self.r     if r     is None else r
+        theta = self.theta if theta is None else theta
+        rdot  = self._compute_radius_rate(r, theta)
+        return self._node_pressure(r, theta, rdot)
+
+    def get_flows(self):
+        '''Returns (Q_in, Q_out, P_a) at the current state.'''
+        r, theta = self.r, self.theta
+        rdot = self._compute_radius_rate(r, theta)
+        P_a  = self._node_pressure(r, theta, rdot)
+        R_a  = self._compute_resistance(r)
+        Q_in  = (self.pin - P_a) / (self.r_near + 0.5 * R_a)
+        Q_out = (P_a - self.pout) / (0.5 * R_a + self.r_cap)
+        return Q_in, Q_out, P_a
+
+    def mass_balance_error(self):
+        '''Q_in - Q_out - dV/dt; should be ~0 (checks the A4 algebra).'''
+        Q_in, Q_out, _ = self.get_flows()
+        rdot = self._compute_radius_rate(self.r, self.theta)
+        return Q_in - Q_out - 2.0 * self.K_V * self.r * rdot
+
+    # # #########################################################################
+    # # Parameter compute methods.
+    # # #########################################################################
+    # ? not for access outside this class
+    # ? used during solver methods
+
+    def _compute_resistance(self, r):
+        return self.K_R / r**4
+
+    def _compute_thickness(self, r):
+        '''Wall thickness at constant wall cross-section (paper Eq. 8).'''
+        return np.sqrt(r**2 + 2.0 * self.r0 * self.h0 + self.h0**2) - r
+
+    def _compute_external_pressure(self):
+        return self.p_ext
+
+    def _compute_external_tension(self, r):
+        return self._compute_external_pressure() * (r + self._compute_thickness(r))
+
+    def _compute_elastic_tension(self, r):
+        # TODO: verify the form of sigma_e against paper Eq. 5 (garbled in the
+        # text I worked from). This is the one place to edit if it differs.
+        eps       = (r - self.r0) / self.r0
+        sigma_e   = self.sigma_e0 * (np.exp(self.K_sigma * eps) - 1.0) + self.sigma_c * eps
+        return self._compute_thickness(r) * sigma_e
+
+    def _compute_muscular_tension(self, r, theta):
+        # T_max = T_max0 (1 + M_s), and theta = (1 + M_s) / 2  =>  T_max = 2 T_max0 theta
+        T_max = 2.0 * self.T_max0 * theta
+        x     = np.abs((r - self.r_m) / (self.r_t - self.r_m))
+        return T_max * np.exp(-x**self.n_m)
+
+    def _compute_viscous_tension(self, r, rdot):
+        return self.eta * self._compute_thickness(r) * rdot / self.r0
+
+    def _compute_static_tension(self, r, theta):
+        '''S = T_e + T_m + P_ext (r + h): everything in Laplace's law without r_dot.'''
+        elastic    = self._compute_elastic_tension(r)
+        muscular   = self._compute_muscular_tension(r, theta)
+        p_external = self._compute_external_tension(r)
+
+        return elastic + muscular + p_external
+
+    def _compute_total_tension(self, r, theta, rdot):
+        '''P_a * r: fluid-side tension balanced by the wall plus extravascular terms.'''
+        static  = self._compute_static_tension(r, theta)
+        viscous = self._compute_viscous_tension(r, rdot)
+
+        return static + viscous
+
+    def _compute_wall_tension(self, r, theta, rdot):
+        '''T_a of paper Eq. 4 (elastic + muscular + viscous): drives myogenic regulation.'''
+        return (self._compute_elastic_tension(r)
+                + self._compute_muscular_tension(r, theta)
+                + self._compute_viscous_tension(r, rdot))
+
+    def _compute_radius_rate(self, r, theta):
+        '''
+        dr/dt from Eq. A4 generalised to the chain R_near - Ra/2 - node - Ra/2 - R_cap:
+
+          [2 K_V r0 r^2 R1 R2 + eta h (R1 + R2)] r_dot
+              = r0 [ (P_in R2 + P_out R1) r - (R1 + R2) S ]
+
+        with R1 = R_near + Ra/2, R2 = Ra/2 + R_cap. With R_near = 0 and
+        R2 = (Ra + Rv)/2 this is the paper's A4.
+        '''
+        R_a = self._compute_resistance(r)
+        R1  = self.r_near + 0.5 * R_a
+        R2  = 0.5 * R_a + self.r_cap
+        h   = self._compute_thickness(r)
+        S   = self._compute_static_tension(r, theta)
+
+        num = self.r0 * ((self.pin * R2 + self.pout * R1) * r - (R1 + R2) * S)
+        den = 2.0 * self.K_V * self.r0 * r**2 * R1 * R2 + self.eta * h * (R1 + R2)
+        return num / den
+
+    def _node_pressure(self, r, theta, rdot):
+        return self._compute_total_tension(r, theta, rdot) / r
+
+    # # #########################################################################
+    # # Regulation.
+    # # #########################################################################
+
+    def _compute_stimulus(self, r, theta, rdot):
+        '''Summed regulatory stimulus M_s,l (paper Eq. 13), with a single lumped ODE.'''
+        R_a   = self._compute_resistance(r)
+        P_a   = self._node_pressure(r, theta, rdot)
+        Q_in  = (self.pin - P_a) / (self.r_near + 0.5 * R_a)
+        Q_out = (P_a - self.pout) / (0.5 * R_a + self.r_cap)
+        Q_a   = 0.5 * (Q_in + Q_out)                       # arteriolar flow for shear
+
+        A_myo   = (self._compute_wall_tension(r, theta, rdot) - self.T_myo0) / self.T_myo_s
+        A_shear = self.K_shear * Q_a / r**3 - 1.0
+
+        return (self.G_myo * A_myo
+                + self.G_shear * A_shear
+                + self.G_meta * self.a_meta
+                + self.x_initial)
+
+    # # #########################################################################
+    # # ODE right-hand side.
+    # # #########################################################################
+
+    def _rates(self, t, y):
+        r     = max(y[0], 1.0e-6)           # keep the radius positive during trial steps
+        theta = y[1]
+
+        # ? radius ODE (A4)
+        drdt = self._compute_radius_rate(r, theta)
+
+        # ? activation ODE: theta_inf = (1 + tanh(M_sl)) / 2 = expit(2 M_sl)
+        M_sl   = self._compute_stimulus(r, theta, drdt)
+        dtheta = (expit(2.0 * M_sl) - theta) / self.tau_theta
+
+        return np.array([drdt, dtheta])
+
+
+# # #########################################################################
+# # Example.
+# # #########################################################################
+
+if __name__ == '__main__':
+    seg = SpronckRegulation(r_near=5.0, r_cap=20.0, length=0.1, p_external=10.0)
+    r_b = seg.calibrate_baseline(p_in=70.0, p_out=14.0, q_baseline=53.0 / 60.0, r_baseline=0.010)
+    print(f'baseline radius {r_b:.5f} cm, mass balance error {seg.mass_balance_error():.2e}')
+
+    seg.steady_state_solve()
+    print('steady state (should equal baseline):', seg.r, seg.theta)
+
+    # step the inlet pressure and watch autoregulation
+    seg.update_inflow_pressure(90.0)
+    for _ in range(60):
+        seg.solve(1.0)
+    q_in, q_out, p_a = seg.get_flows()
+    print(f't = {seg.t:.0f}s  r = {seg.r:.5f}  theta = {seg.theta:.3f}  Q_in = {q_in * 60:.1f} ml/min')

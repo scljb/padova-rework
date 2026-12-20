@@ -63,12 +63,6 @@ class VariableArterialWK(ArterialNetwork):
 
     def initialise_solver(self, called=False):
 
-        if self.rank == 0:
-            self.rc.plot(t_start=0, t_end=self.tend, show_mean=True)
-            self.rc.plot(t_start=0, t_end=self.rc.delta[0], show_mean=True)
-        
-        # exit()
-
         # # Compute root artery flow
         Qroot = self.rc.compute_mean_value(t_start=0, t_end=self.rc.delta[0])
         
@@ -93,23 +87,6 @@ class VariableArterialWK(ArterialNetwork):
         if not called:
             self.m_attrs = self.get_model_dict(a=self)
             self.io.write_solutions(-1, 0, **self.m_attrs)
-
-
-    def time_evolution(self, pbar):
-
-        for step in pbar:
-
-            pbar.set_postfix(t=self._postfix())
-
-            # # UPDATE ROOT CONDITION
-            self.update_root_condition(step)
-
-            # # SOLVE ARTERIAL NETWORK
-            self.step(step, write=True)
-
-            # # UPDATE JUNCTION & TERMINAL CONDITIONS
-            self.update_junction_condition()
-            self.update_terminal_condition(step)
         
 
     def update_terminal_condition(self, step):

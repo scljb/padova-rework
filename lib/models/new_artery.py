@@ -279,7 +279,7 @@ class Artery:
             )
 
         else:
-            raise ValueError('type options: area, velocity')
+            raise ValueError('inflow type options: area, velocity')
         
 
     def define_outflow_boundary(self, type:str):
@@ -301,7 +301,7 @@ class Artery:
             )
 
         else:
-            raise ValueError('type options: area, velocity')
+            raise ValueError('outflow type options: area, velocity')
 
 
     def build_problem(self, solver_parameters=lu_parameters):

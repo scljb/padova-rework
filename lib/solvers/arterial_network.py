@@ -182,133 +182,10 @@ class ArterialNetwork(BaseSolver):
 # # ############################## ########### ##############################
 
 
-    def initialise_solver(self, Q=None, P_out=None, called=False):
-
-        # # COMPUTE & SET MEAN STATE FLOW
-        # uses given values of Q and P_out for each artery
-        # computed elsewhere, e.g. VariableArterialWK uses mean_state_solve
+    def initialise_solver(self, called=False):
         if called:
-            if ( Q is None ) or ( P_out is None ):   
-                raise ValueError('Missing params for init artery')
-
-
-            for idx in self.local_arteries:
-                self.arteries[idx].set_steady_state(P_out[idx], Q[idx])
-
-            # zero-flow reference state, local only
-            # Q, P_out = {}, {}
-            # for idx in self.local_arteries:
-            #     Q[idx]     = 0.0
-            #     P_out[idx] = self.arteries[idx].pd
-
-
-        # ? write initial solution
-        # if not called:
-        else:
             self.m_attrs = self.get_model_dict(a=self)
             self.io.write_solutions(-1, 0, **self.m_attrs)
-
-
-    def mean_state_solve(self, Qroot, R_term, pout):
-        '''
-        R_term, pout : {terminal id: value} for LOCAL terminals.
-        Returns full dicts Q, P_in, P_out.
-        '''
-        Ra     = self._arterial_resistances()
-        R_term = self._gather_dict(R_term)
-        pout   = self._gather_dict(pout)
-
-        # resistance and pressure
-        Req, Peq       = {}, {}
-
-        # flow, pressure in-to, and pressure out-of of each vessel
-        Q, P_in, P_out = {}, {}, {}
-
-        def up(a):
-            # ? from terminal to root
-            # ? recusively sums the resistance in all branches from the root
-
-            if a in self.terminals:
-                # terminal vessel resistance + all peripheral resistance
-                Req[a] = Ra[a] + R_term[a]
-                # peripheral pressure in 
-                Peq[a] = pout[a]
-                
-            else:
-                # loop over each daughter
-                ds = self.parents[a]
-                for d in ds:
-                    up(d)
-
-                # resistance/pressure in sub trees
-                G      = sum(1.0 / Req[d] for d in ds)
-                Req[a] = Ra[a] + 1.0 / G
-                Peq[a] = sum(Peq[d] / Req[d] for d in ds) / G
-
-
-        def down(a, Qa):
-            # ? from root to terminal
-            # ? compute the flow and pressure in/out of each vessel
-
-            Q[a]     = Qa
-            P_in[a]  = Peq[a] + Qa * Req[a]
-            P_out[a] = P_in[a] - Qa * Ra[a]
-
-            # ? loop over each daughter
-            if a not in self.terminals:
-                for d in self.parents[a]:
-                    # junction pressure drives each daughter
-                    down(d, (P_out[a] - Peq[d]) / Req[d])   
-
-        # ? recursive solve from each root
-        for r in self.roots:
-            up(r)
-            down(r, Qroot)
-
-
-        return Q, P_in, P_out
-    
-    
-    def _gather_dict(self, local):
-        '''
-        Merge per-rank dicts into one full dict, available on every rank.
-        Collective: every rank must call it, including ranks with an empty dict.
-        '''
-        comm = self.comm
-        if comm is None or comm.Get_size() == 1:
-            return dict(local)
-
-        merged = {}
-        for part in comm.allgather(local):
-            merged.update(part)
-        return merged
-
-
-    def _global_max(self, value):
-        '''Max across ranks (collective). Pass 0.0 from ranks with no work.'''
-
-        comm = self.comm
-        if comm is None or comm.Get_size() == 1:
-            return value
-
-        return comm.allreduce(value, op=MAX)
-
-
-    def _arterial_resistances(self):
-        '''
-        Series viscous resistance of every artery, available on every rank.
-
-        Geometry only, so it is computed once from the local arteries, gathered,
-        and cached. The first call is collective.
-        '''
-        if not hasattr(self, '_Ra'):
-            local    = {
-                a: self.arteries[a].resistance()
-                for a in self.local_arteries
-            }
-            self._Ra = self._gather_dict(local)
-
-        return self._Ra
 
 
 # # ############################# ############# #############################
@@ -398,7 +275,7 @@ class ArterialNetwork(BaseSolver):
             # ? ranks owning the parent: receive -> solve -> send/apply
             if self.rank == p_rank:
                 self.junction_parent_solver(pid, dids, d_ranks)
-                continue 
+                continue
 
             # ? ranks owning daughter(s): send -> receive -> apply
             owned = [did for did, rid in zip(dids, d_ranks) if rid == self.rank]
@@ -488,20 +365,21 @@ class ArterialNetwork(BaseSolver):
         for ii in self.local_terminals:
 
             artery = self.arteries[ii]
+            end    = artery.L
 
-            # ? boundary values
-            Al = artery.Un(artery.L,)[0]
-            Ul = artery.Un(artery.L,)[1]
+            # ? boundary solution
+            Un = artery.probe_spatial_solutions(end,)
+            Al, Ul = Un['An'], Un['Un']
+
+            # ? source terms
+            p = artery.probe_spatial_properties(end,)
+            A0, u0, beta, rho = p['A0'], p['u0'], p['beta'], p['rho']
+            c0 = artery.c0(end,)
 
             # ? compute new boundary solution
-            # wave speed
-            c  = pow(artery.beta/2/artery.rho/artery.A0o,0.5) * pow(Al,0.25)
-
-            # forward propagating wave
-            Wf = Ul - artery.u0 + 4 * ( c - artery.c0o )
-
-            # Compute boundary velocity
-            Ur = Wf * ( 1 - artery.Rt ) - Ul
+            c  = pow(beta/2/rho/A0,0.5)*pow(Al,0.25)  # wave speed
+            Wf = Ul - u0 + 4 * (c - c0)               # forward characteristic
+            Ur = Wf * (1 - artery.Rt) - Ul            # boundary velocity
 
             # ? apply condition
             artery.outlet.assign(Ur)  # Area is assumed zero-gradient
