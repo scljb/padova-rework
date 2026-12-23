@@ -33,13 +33,13 @@ class VectorisedToneRegulation:
         # # NETWORK PROPERTIES
         k1       = network.Nmid     # start of vaso-active generations
         k2       = network.Nfar     # end   of vaso-active generations
-        self.gen = network.gen[k1:k2]            # generation numbers
-        self.n   = self.gen.size                 # no. of regulated generations
-        r_um     = network.radius0[k1:k2] * 1e6  # [m] -> [μm], reference radii
+        self.gen = network.gen[k1:k2]          # generation numbers
+        self.n   = self.gen.size               # no. of regulated generations
+        r_um     = network.radius0[k1:k2]*1e6  # [m] -> [μm], reference radii
 
         # # COEFFICIENTS
         # ? define passive and active tension coefficients
-        self.update_coefficients(r_um)
+        self.set_coefficients(r_um)
 
         # ? time-dependent sympathetic nerve activity (updated by solver)
         self.csna = zeros(self.n)
@@ -137,6 +137,7 @@ class VectorisedToneRegulation:
         )
 
         # ? activation ode
+        # expit(x) = 1/(1+exp(-x))
         dtheta = ( expit(S_tone) - theta ) / self.tau_theta
 
         # ? total wall tension that is counter-acting the fluid tension
@@ -190,11 +191,10 @@ class VectorisedToneRegulation:
 # # ########################### ################### #########################
     
 
-    def update_coefficients(self, r):
+    def set_coefficients(self, r):
         '''
         r : array of vessel radii [μm], one per regulated generation.
-        Call again if the reference radii change (e.g. after 
-        wk.set_reference()).
+        Call again if the reference radii change.
         '''
 
         d = 2 * asarray(r, dtype=float)
@@ -252,9 +252,9 @@ class VectorisedToneRegulation:
         # ! CHECK THE UNITS OF THESE EQUATIONS
         # * SHOULD RADIUS BE IN MICRO METERS? MAYBE CM?
 
-        self.cmyo = 1.3690 / d;
-        self.ctau = 0.0258;
-        self.cmet = 5000;
+        self.cmyo = 1.3690 / d
+        self.ctau = 0.0258
+        self.cmet = 5000
 
 
 # # ############################ ################# ##########################

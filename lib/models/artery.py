@@ -77,7 +77,8 @@ class Artery:
 
         # ? store the rest in a dict for later
         keys = [
-            'rmax', 'rmin', 'state', 'c', 'x0', 'kappa', 'delta', 'a1', 'a2'
+            'rmax', 'rmin', 'state', 'c', 'x0', 'kappa', 'delta', 'a1', 'a2',
+            'lp', 'xp', 'rr'
         ]
         self.vessel = {}
         for key, values in vessel.items():
@@ -164,47 +165,57 @@ class Artery:
         elif self.vessel['state'] == 'stenotic': 
             deg = 4
 
+            rp = self.vessel['rmax']
+            rd = self.vessel['rmin']
+            L  = self.L
+
+            xp = self.vessel['xp']
+            lp = self.vessel['lp']
+            rred = self.vessel['rr']
+
             kappa = self.vessel['kappa']
-            a1 = self.vessel['a1']
-            a2 = self.vessel['a2']
             delta = self.vessel['delta']
 
-            alpha = 10000
-            g_s  = ( alpha*self.vessel['c'] ) / self.L**4
+            # derived
+            x0 = xp*L
+            wp = lp/2
+            a1 = x0-wp
+            a2 = x0+wp
 
-            g   = Expression(
-                    'exp(-g_s*pow(x[0]-x0,4))', 
-                    degree=deg,
-                    g_s=g_s, 
-                    x0=self.vessel['x0'], 
-                    mpi_comm=self.comm
-            )
+            # alpha = 10000
+            # g_s  = ( alpha*self.vessel['c'] ) / self.L**4
+            # g   = Expression(
+            #         'exp(-g_s*pow(x[0]-x0,4))', 
+            #         degree=deg,
+            #         g_s=g_s, 
+            #         x0=self.vessel['x0'], 
+            #         mpi_comm=self.comm
+            # )
             
-            dg  = Expression(
-                    '-4*g_s*pow(x[0]-x0,3)*g', 
-                    degree=deg, 
-                    g_s=g_s, 
-                    x0=self.vessel['x0'], 
-                    g=g, 
-                    mpi_comm=self.comm
-            )
+            # dg  = Expression(
+            #         '-4*g_s*pow(x[0]-x0,3)*g', 
+            #         degree=deg, 
+            #         g_s=g_s, 
+            #         x0=self.vessel['x0'], 
+            #         g=g, 
+            #         mpi_comm=self.comm
+            # )
             
-            r0  = Expression(
-                    'Rmax - (Rmax - Rmin) * g', 
-                    degree=deg, 
-                    Rmax=rmax, 
-                    Rmin=rmin, 
-                    g=g, 
-                    mpi_comm=self.comm
+            k = log(rd/rp) / L      # taper rate [1/m], 0 if rd == rp
+
+            r0 = Expression(
+                'rp * pow(rd/rp, x[0]/L) * (1 - rred*exp(-pow((x[0]-x0)/wp, 4)))',
+                degree=deg, rp=rp, rd=rd, L=L, x0=x0, wp=wp, rred=rred,
+                mpi_comm=self.comm
             )
-            
+
             dr0 = Expression(
-                    '-(Rmax - Rmin) * dg', 
-                    degree=deg,
-                    Rmax=rmax, 
-                    Rmin=rmin, 
-                    dg=dg, 
-                    mpi_comm=self.comm
+                'rp * pow(rd/rp, x[0]/L) * ('
+                '    k * (1 - rred*exp(-pow((x[0]-x0)/wp, 4)))'
+                '  + rred * exp(-pow((x[0]-x0)/wp, 4)) * 4*pow((x[0]-x0)/wp, 3)/wp'
+                ')',
+                degree=deg, rp=rp, rd=rd, L=L, k=k, x0=x0, wp=wp, rred=rred,
+                mpi_comm=self.comm
             )
 
             self.beta0    = Expression(
@@ -254,6 +265,8 @@ class Artery:
         # import matplotlib.pyplot as plt
         # from fenics import plot
         # plot(self.beta0, mesh=self.mesh)
+        # plt.show()
+        # plot(self.A0, mesh=self.mesh)
         # plt.show() 
         
         # # INITIAL BOUNDARY STATES
@@ -454,7 +467,7 @@ class Artery:
                 degree=2, p0=self.pd, beta=self.beta0, A=self.Un.sub(0), Ai=self.A0
             )
         )
-        
+
 
     def probe_spatial_solutions(self, x):
         '''

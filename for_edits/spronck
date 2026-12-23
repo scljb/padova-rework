@@ -331,7 +331,7 @@ class SpronckRegulation:
         P_a   = self._node_pressure(r, theta, rdot)
         Q_in  = (self.pin - P_a) / (self.r_near + 0.5 * R_a)
         Q_out = (P_a - self.pout) / (0.5 * R_a + self.r_cap)
-        Q_a   = 0.5 * (Q_in + Q_out)                       # arteriolar flow for shear
+        Q_a   = 0.5 * (Q_in + Q_out) # arteriolar flow for shear
 
         A_myo   = (self._compute_wall_tension(r, theta, rdot) - self.T_myo0) / self.T_myo_s
         A_shear = self.K_shear * Q_a / r**3 - 1.0

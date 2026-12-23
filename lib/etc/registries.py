@@ -33,6 +33,13 @@ SOLVER_REGISTRY = {
             'lib.solvers.skeletal_muscle',  
             'SkeletalMuscle' 
         ]
-    }
+    },
+
+    'VariableWKTone': {
+        'class':  [ 
+            'lib.solvers.variable_wk_tone',  
+            'VariableWKTone' 
+        ]
+    },
 
 }

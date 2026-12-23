@@ -43,6 +43,10 @@ if __name__ == "__main__":
         help='enable progress bar during simulation'
     )
     parser.add_argument(
+        '--cont', type=str, required=False,
+        help='continue a previous simulation from directory inside the case directory'
+    )
+    parser.add_argument(
         '--plot', type=int, default=-1,
         help='switch action to plot data for given iteration in case directory. takes integer input as the output iteration to plot'
     )

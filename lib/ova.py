@@ -44,7 +44,18 @@ class OVA:
         # # FIND main.cfg IN GIVEN CASE DIRECTORY
         # ? get case directory path (relative to run.py)
         cwd = Path.cwd()
-        case_directory = Path(f'{cwd}/cases/{args.case_name}')
+        if args.cont
+        
+
+        if args.cont is None:
+            # use the base case directory files
+            case_directory = Path(f'{cwd}/cases/{args.case_name}')
+        else:
+            # use the case files inside the given output of a prevous sim
+            print(f'starting from output of {args.cont}')
+            case_directory = Path(
+                f'{cwd}/cases/{args.case_name}/{args.cont}/case'
+            )
 
         # ? check if main.cfg exists in case direcotry
         if not case_directory.exists():

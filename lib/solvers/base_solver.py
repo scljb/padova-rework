@@ -38,7 +38,7 @@ class BaseSolver:
         if io is None:
             # ? read input files
             self.tend = solver_args['time']
-            self.read_input_file(input_path, solver_args)
+            self.read_input_file(input_path, solver_args, args.cont)
 
             # ? setup root/inflow condition as time-dependent condition
             self.rc = TimeFunction(inflow_params)
@@ -74,7 +74,7 @@ class BaseSolver:
         self.rank = comm.Get_rank() if comm is not None else 0
 
 
-    def read_input_file(self, input_path, solver_args):
+    def read_input_file(self, input_path, solver_args, args.cont):
         
         for key, file in input_path.items():
             model_name, file_name = key.split(':')

@@ -23,8 +23,6 @@ class ArterialNetworkWK(ArterialNetwork):
 
     def create_system(self):
 
-        self.debug_junction = False
-
         # # INITIALISE ARTERIAL NETWORK
         super().create_system()
 
@@ -68,8 +66,16 @@ class ArterialNetworkWK(ArterialNetwork):
             # * replaces the R1 parameter from the input file to the characteristic impedance of the coupled (feed) artery
             # * e.g. for gaussian pulse with RCR outlet
             # artery = self.arteries[ii]
-            # Z0 = artery.rho * artery.c0o / artery.A0o
+            # length = artery.L
+            # Z0 = artery.rho * artery.c0(length,) / artery.A0(length,)
             # vasc['r1'] = Z0
+
+            # from numpy import pi, sqrt
+            # print(
+            #     sqrt( artery.A0(length,) / pi ),
+            #     artery.c0(length,),
+            #     Z0
+            # )
 
             # ? instance class
             self.wk_models[ii] = Windkessel(
@@ -91,7 +97,9 @@ class ArterialNetworkWK(ArterialNetwork):
         # from lib.etc.artery_zero_state import initialise_zero_flow_state
         # initialise_zero_flow_state(self)
 
-        from lib.etc.artery_zero_state import initialise_zero_flow_diastole_state
+        from lib.etc.artery_zero_state import \
+                            initialise_zero_flow_diastole_state
+        
         initialise_zero_flow_diastole_state(self)
 
         # from lib.etc.artery_mean_state import initialise_mean_flow_state
