@@ -51,6 +51,7 @@ class ArterialNetwork(BaseSolver):
         # * Time Parameters
         self.t    = 0                               # initial time [s]
         self.dt   = io.solution['dt'][0]            # time step size [s]
+        self.start_step = 0
         self.Nt   = int(round(self.tend/self.dt))+1 # number of steps
 
         # * Network Parameters
@@ -173,8 +174,9 @@ class ArterialNetwork(BaseSolver):
             )
 
             # ? create folder for output
-            output = self.io.output_dir / f'artery_{idx}'
-            makedirs(output, exist_ok=False)
+            if self.io.continue_from_previous is None:
+                output = self.io.output_dir / f'artery_{idx}'
+                makedirs(output, exist_ok=False)
 
 
 # # ############################## ########### ##############################
@@ -186,6 +188,23 @@ class ArterialNetwork(BaseSolver):
         if called:
             self.m_attrs = self.get_model_dict(a=self)
             self.io.write_solutions(-1, 0, **self.m_attrs)
+
+
+    def initialise_from_file(self):
+        io = self.io.model_io['Artery']
+
+        # get spatial area and velocity, update each artery.Un
+        for idx in self.local_arteries:
+            artery = self.arteries[idx]
+            time, A, u = io.get_latest_data(idx)
+            artery.set_solution_from_array(A, u)
+
+        # reset time to end of previous sim plus the time step
+        self.t = time + self.dt
+
+        # update the starting step
+        self.start_step = round(time / self.dt)
+
 
 
 # # ############################# ############# #############################

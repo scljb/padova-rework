@@ -38,7 +38,12 @@ class BaseSolver:
         if io is None:
             # ? read input files
             self.tend = solver_args['time']
-            self.read_input_file(input_path, solver_args, args.cont)
+            self.read_input_file(
+                input_path, 
+                solver_args, 
+                args.case_directory, 
+                args.cont
+            )
 
             # ? setup root/inflow condition as time-dependent condition
             self.rc = TimeFunction(inflow_params)
@@ -61,8 +66,12 @@ class BaseSolver:
         raise NotImplementedError
 
 
-    # def initialise_solver(self):
-    #     raise NotImplementedError
+    def initialise_solver(self):
+        raise NotImplementedError
+
+
+    def initialise_from_file(self):
+        raise NotImplementedError
 
 
     def step(self, **stuff):
@@ -74,7 +83,7 @@ class BaseSolver:
         self.rank = comm.Get_rank() if comm is not None else 0
 
 
-    def read_input_file(self, input_path, solver_args, args.cont):
+    def read_input_file(self, input_path, solver_args, case_dir, cont):
         
         for key, file in input_path.items():
             model_name, file_name = key.split(':')
@@ -84,7 +93,7 @@ class BaseSolver:
                 )
 
 
-        self.io = SolverIO(input_path, solver_args, self.comm)
+        self.io = SolverIO(input_path, solver_args, case_dir, cont, self.comm)
 
         if self.rank == 0:
             print(f'Output folder name: {self.io.output_dir}')
@@ -115,10 +124,6 @@ class BaseSolver:
 
             # # WRITE SOLUTION
             self.io.write_solutions(step, self.t, **self.m_attrs)
-
-
-    def _postfix(self):
-        return f'{self.t:.5f}s'
 
 
     def _get_models(self):
@@ -175,13 +180,19 @@ class BaseSolver:
 
     def _define_progress_bar(self, progress=False, twidth=40):
         return tqdm(
-            range(self.Nt), 
-            desc='Processing', 
+            range(self.start_step, self.Nt),
+            initial=self.start_step,   # bar starts part-way
+            total=self.Nt,
+            desc='Processing',
             disable=not (progress and self.rank == 0),
             mininterval=0,
             file=self._get_progress_stream(),
             ncols=twidth
         )
+
+
+    def _postfix(self):
+        return f'{self.t:.5f}s'
 
 
     @staticmethod

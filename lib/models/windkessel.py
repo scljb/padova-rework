@@ -30,9 +30,7 @@ class Windkessel:
         # # FLUID PROPERTIES
         self.pcap = fluid['capacitor_pressure'] # initial pressure at t=0
         self.pout = fluid['outflow_pressure']   # constant
-
-        self.pin = pin
-        
+        self.pin  = pin        
         self.qin  = 0
         self.qout = 0
 
@@ -114,6 +112,12 @@ class Windkessel:
         R1 (near, pre-capacitor) + R2 (far, post-capacitor).
         '''
         return self.R1 + self.R2
+
+
+    def initialise_from_values(self, pcap, qin, qout):
+        self.pcap = pcap
+        self.qin  = qin
+        self.qout = qout
 
 
     @property

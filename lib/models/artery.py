@@ -52,16 +52,17 @@ class Artery:
         # self._variational_form = self.theta_scheme
         self._variational_form = self.theta_subg
         self.theta = sol['theta'][0]        # Theta-scheme parameter [-]
+        self.subg_coef = sol['subg_coef'][0]
 
         # # FLUID PARAMETERS
         self.u0    = fluid['u0'][0]     # Initial condition for velocity [m/s]
         self.gamma = fluid['gamma'][0]  # Flow Parameter [-]
         self.rho   = fluid['rho'][0]    # Fluid Density [kg/m3]
         self.pd    = fluid['pd'][0]     # Diastole Pressure [Pa]
-        mu         = fluid['mu'][0]     # Fluid Viscosity [Pa s]
+        self.mu    = fluid['mu'][0]     # Fluid Viscosity [Pa s]
 
         # ? flow resistance coefficient
-        self.Kr = 2*(self.gamma+2)*pi*mu/self.rho
+        self.Kr = 2*(self.gamma+2)*pi*self.mu/self.rho
 
         # # VESSEL MATERIAL
         E  = vessel['e'][ii]            # Young's Modulus [Pa]
@@ -164,42 +165,20 @@ class Artery:
             
         elif self.vessel['state'] == 'stenotic': 
             deg = 4
-
-            rp = self.vessel['rmax']
-            rd = self.vessel['rmin']
-            L  = self.L
-
-            xp = self.vessel['xp']
-            lp = self.vessel['lp']
-            rred = self.vessel['rr']
-
-            kappa = self.vessel['kappa']
-            delta = self.vessel['delta']
+            rp = self.vessel['rmax'] # proximal radius
+            rd = self.vessel['rmin'] # distal radius
+            L  = self.L              # length
+            xp = self.vessel['xp']   # stenosis centre
+            lp = self.vessel['lp']   # stenosis length
+            rred = self.vessel['rr'] # stenosis radius reduction
+            kappa = self.vessel['kappa'] # stiffness multiplier
+            delta = self.vessel['delta'] # beta transition half-length
 
             # derived
             x0 = xp*L
             wp = lp/2
             a1 = x0-wp
             a2 = x0+wp
-
-            # alpha = 10000
-            # g_s  = ( alpha*self.vessel['c'] ) / self.L**4
-            # g   = Expression(
-            #         'exp(-g_s*pow(x[0]-x0,4))', 
-            #         degree=deg,
-            #         g_s=g_s, 
-            #         x0=self.vessel['x0'], 
-            #         mpi_comm=self.comm
-            # )
-            
-            # dg  = Expression(
-            #         '-4*g_s*pow(x[0]-x0,3)*g', 
-            #         degree=deg, 
-            #         g_s=g_s, 
-            #         x0=self.vessel['x0'], 
-            #         g=g, 
-            #         mpi_comm=self.comm
-            # )
             
             k = log(rd/rp) / L      # taper rate [1/m], 0 if rd == rp
 
@@ -261,13 +240,6 @@ class Artery:
             degree=deg, beta=self.beta0, rho=self.rho, A0=self.A0, 
             mpi_comm=self.comm
         )
-
-        # import matplotlib.pyplot as plt
-        # from fenics import plot
-        # plot(self.beta0, mesh=self.mesh)
-        # plt.show()
-        # plot(self.A0, mesh=self.mesh)
-        # plt.show() 
         
         # # INITIAL BOUNDARY STATES
         self.A0i = self.A0(0,)              # Inlet reference area
@@ -568,42 +540,19 @@ class Artery:
         # compute velocity from flow and area
         U = Q / A
 
-        # at the end of set_steady_state, for the AortaMid node
-        Pmid = self.pd + b0/A0*(sqrt(A) - sqrt(A0))
-        print(self.artery_id, P_out, P[0], Pmid[len(A)//2], A0[0], A[len(A)//2])
+        self.set_solution_from_array(A, U)
 
-        # ! consistency: tube law should reproduce the HP pressure
-        from numpy import allclose
-        P_tl = self.pd + (b0 / A0) * (sqrt(A) - sqrt(A0))
-        assert allclose(P_tl[-1], P_out, rtol=1e-6)
-        assert allclose(A * U, Q)
-        # ! testing ^
 
-        # # Assign A/u onto mixed scaler space
-        # coordinates of dofs in W scaler space
+    def set_solution_from_array(self, A, u):
+        xs = self._nodes()
         X  = self.W.tabulate_dof_coordinates()[:, 0]
-
-        # interpolate numpy arrays onto scaler functions on W
         fA, fU = Function(self.W), Function(self.W)
+        for f, values in ((fA, A), (fU, u)):
+            f.vector().set_local(interp(X, xs, values))
+            f.vector().apply('insert')
 
-        # set area in vector
-        fA.vector().set_local(interp(X, xs, A))
-        fA.vector().apply('insert')
-
-        # set velocity in vector
-        fU.vector().set_local(interp(X, xs, U))
-        fU.vector().apply('insert')
-
-        # assign scaler functions onto the mixed scaler space V 
         FunctionAssigner(self.V, [self.W, self.W]).assign(self.Un, [fA, fU])
         self.U.assign(self.Un)
-
-        # set boundary conditions
-        self.inlet.assign(U[0])
-        self.outlet.assign(
-            U[-1] if self.outflow_model == 'reflective' 
-            else A[-1]
-        )
 
 
 # # ################################ ####### ################################
@@ -712,4 +661,4 @@ class Artery:
 
         supg = self.dt * tau * (J_T_psi_A * R_A + J_T_psi_u * R_u) * dx
 
-        return AF + uF + supg
+        return AF + uF + ( self.subg_coef * supg )

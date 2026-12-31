@@ -12,7 +12,7 @@ from importlib    import import_module
 from os           import makedirs
 from shutil       import copytree, ignore_patterns
 from configparser import ConfigParser
-import sys
+from sys          import exit
 
 #%% CLASS
 
@@ -31,7 +31,10 @@ class SolverIO:
         'CellularMetabolism':       ('lib.io.metabolism_io', 'MetabolismIO'),
     }
 
-    def __init__(self, files, sargs, comm):
+    def __init__(self, files, sargs, case_dir, cont, comm):
+
+        self.case_directory = case_dir      # base case directory
+        self.continue_from_previous = cont  # directory of previous sim
 
         self.comm = comm
         if comm is not None:
@@ -45,7 +48,7 @@ class SolverIO:
         self.model_io = {}
         self.inputs   = {}
 
-        case_directory = None
+        # case_directory = None
         dts = []
 
         for key, path_to_file in files.items():
@@ -73,9 +76,9 @@ class SolverIO:
             if model_dt is not None:
                 dts.append( self.model_io[model_name].solution['dt'][0] )
 
-            tmp = path_to_file.parent
-            if case_directory is None:
-                case_directory = tmp
+            # tmp = path_to_file.parent
+            # if case_directory is None:
+            #     case_directory = tmp
 
 
         # # WRITE PARAMETERS
@@ -85,7 +88,7 @@ class SolverIO:
         # ? output directory
         self.output_dir = None
         if self.rank == 0:
-            self.output_dir = self.configure_output(case_directory)
+            self.output_dir = self.configure_output()
 
         # communicate direcotry to other ranks
         if self.comm is not None:
@@ -94,7 +97,7 @@ class SolverIO:
                 root=0 
             )
 
-        # set in all io ub classes
+        # set in all io sub classes
         for _, cls in self.model_io.items():
             cls.output_dir = self.output_dir
 
@@ -112,13 +115,22 @@ class SolverIO:
                 io.write_solution(step, time, model, rank=self.rank)
 
 
-    def configure_output(self, case_path):
+    def configure_output(self):
+
+        # # STARTING FROM PREVIOUS SIM
+        if self.continue_from_previous is not None:
+            # output directory is the same as previous sim
+            # directory already exists as a result
+            # case files were copied on previous run, no need to do it again
+            output_dir = self.case_directory / f'{self.continue_from_previous}/'
+            return output_dir
+        
 
         # # GENERATE OUTPUT DIRECOTRY NAME
-        output_dir = case_path / 'out_0/'
+        output_dir = self.case_directory / 'out_0/'
         counter = 1
         while output_dir.exists():
-            output_dir = case_path / f'out_{counter}/'
+            output_dir = self.case_directory / f'out_{counter}/'
             counter += 1
 
         # # MAKE DIRECTORY
@@ -126,7 +138,7 @@ class SolverIO:
 
         # # COPY CASE FILES TO OUTPUT DIRECTORY
         copytree(
-            case_path, 
+            self.case_directory, 
             output_dir / 'case/', 
             dirs_exist_ok=False,
             ignore=ignore_patterns('out_*')
@@ -156,7 +168,7 @@ class SolverIO:
             f.write(
                 f'{'Solver:':21} {solver}                  \n'
                 f'{'Number of processes:':21} {comm_size}  \n'
-                f'{'Total time:':21}{run_time/60:.4f} min  \n'
+                f'{'Total time:':21}{run_time/60:.4f} min  \n\n'
             )
 
 

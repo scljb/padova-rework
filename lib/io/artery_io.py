@@ -9,7 +9,7 @@ Class housing methods for input and output processing.
 
 #* EXTERNAL PACKAGES
 from fenics import project
-from numpy  import column_stack, savetxt 
+from numpy  import column_stack, savetxt, loadtxt
 from pandas import read_excel
 
 #* INTERNAL PACKAGES
@@ -131,7 +131,8 @@ class ArteryIO(BaseIO):
     def write_arterial_solution(self, artery, time):
 
         # # PROCESS DATA
-        area, vel = artery.Un.split()
+        # area, vel = artery.Un.split()
+        area, vel = artery.U.split()
         artery.update_pressure()
         pres = project(artery.pn,artery.W)
 
@@ -148,3 +149,14 @@ class ArteryIO(BaseIO):
         savetxt(filename, data, header="x A u p", comments='')
         
 
+    def get_latest_data(self, idx):
+        '''
+        Gets the output directory of the artery by its index. Finds the latest file by its time step.
+
+        Returns the time, spatial area, and spatial velocity.
+        '''
+        dir    = self.output_dir / f'artery_{idx}'
+        latest = max(dir.glob('t*.txt'), key=lambda p: float(p.stem[1:]))
+        time   = float(latest.stem[1:])
+        x, A, u, p = loadtxt(latest, skiprows=1, unpack=True)
+        return time, A, u

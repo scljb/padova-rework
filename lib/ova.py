@@ -44,24 +44,15 @@ class OVA:
         # # FIND main.cfg IN GIVEN CASE DIRECTORY
         # ? get case directory path (relative to run.py)
         cwd = Path.cwd()
-        if args.cont
-        
-
-        if args.cont is None:
-            # use the base case directory files
-            case_directory = Path(f'{cwd}/cases/{args.case_name}')
-        else:
-            # use the case files inside the given output of a prevous sim
-            print(f'starting from output of {args.cont}')
-            case_directory = Path(
-                f'{cwd}/cases/{args.case_name}/{args.cont}/case'
-            )
+        case_directory = Path(f'{cwd}/cases/{args.case_name}')
 
         # ? check if main.cfg exists in case direcotry
         if not case_directory.exists():
             raise FileNotFoundError(
                     f'No main.cfg found in {case_directory}'
             )
+
+        args.case_directory = case_directory
 
         # # CHECK IF PLOT ARGUMENT HAS BEEN GIVEN
         if args.plot >= 0:
@@ -72,7 +63,15 @@ class OVA:
 
         # # READ main.cfg
         config = ConfigParser(inline_comment_prefixes=('#', ';'))
-        config.read(f'{case_directory}/main.cfg')
+
+        if args.cont is None:
+            # use the base case directory files
+            config.read(f'{case_directory}/main.cfg')
+        else:
+            # use the case files inside the given output of a prevous sim
+            print(f'starting from output of {args.cont}')
+            config.read(f'{case_directory}/{args.cont}/case/main.cfg')
+
         
         # get solver info
         solution  = IO._parse_section(config, 'solution')   # parse section
@@ -124,7 +123,12 @@ class OVA:
         # ? call init method, if present
         if hasattr(sol, 'initialise_solver'):
             self.display_init_text()
-            sol.initialise_solver()
+            if args.cont is None:
+                # use the typical initialisation
+                sol.initialise_solver()
+
+            else:
+                sol.initialise_from_file()
 
         # ? evolve time until end time
         self.display_sim_text()

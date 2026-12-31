@@ -111,6 +111,20 @@ class ArterialNetworkWK(ArterialNetwork):
             self.io.write_solutions(-1, 0, **self.m_attrs)
 
 
+    def initialise_from_file(self):
+        
+        # initialise arterial network
+        super().initialise_from_file()
+
+        # initialise windkessel(s)
+        io = self.io.model_io['Windkessel']
+        for idx in self.local_terminals:
+            wk = self.wk_models[idx]
+            time, pcap, qin, qout = io.get_latest_data(idx)
+            wk.initialise_from_values(pcap, qin, qout)
+
+
+
 # # #########################################################################
 # # Boundary conditions.
 # # #########################################################################

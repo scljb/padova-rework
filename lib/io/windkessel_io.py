@@ -39,3 +39,12 @@ class WindkesselIO(BaseIO):
             res.write(
                 f'{step} \t{time:.6f} \t{model.R1:.8e} \t{model.R2:.8e} \t{model.C:.8e}\n'
             )
+
+
+    def get_latest_data(self, idx):
+        with open(f'{self.output_dir}/wk_{idx}.txt') as res:
+            last = [line for line in res if line.strip()][-1]
+
+        step, time, pcap, qin, qout = map(float, last.split())
+
+        return time, pcap, qin, qout
